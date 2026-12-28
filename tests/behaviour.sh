@@ -2,6 +2,8 @@
 # Runs the original project's behaviour tests, at the fixed commit we started from, against our script.
 # Tests that compare its script variants with each other can fail once ours differs: check each
 # failure is that kind before accepting it. Needs network access to GitHub.
+# Expected since 1.1.0, all from deliberate changes: "platform: ... site-PS4 is back in the list", "channel_home_live and
+# dashboard are tried right after site" (new search order), "hold-main: the numbering check is identical" (renumbering).
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)
