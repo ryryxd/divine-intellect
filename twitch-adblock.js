@@ -38,7 +38,7 @@ twitch-videoad.js text/javascript
     }
     'use strict';
     const ourTwitchAdSolutionsVersion = 230;// Used to prevent conflicts with outdated versions of the scripts
-    console.log('[AD DEBUG] divine-intellect 1.1.0, base v' + ourTwitchAdSolutionsVersion + ' loading');
+    console.log('[AD DEBUG] divine-intellect 1.2.0, base v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -99,7 +99,7 @@ twitch-videoad.js text/javascript
         scope.FallbackPlayerType = 'site';// was 'embed' — site is more reliable when all Source types end up ad-laden
         scope.ForceAccessTokenPlayerType = 'popout';
         scope.PreferLowQualityBackup = true;// Hybrid safety net for SSAI-heavy breaks: sticky escape hatch (fires after ~8s stuck in all-stripped state) + autoplay (360p) as last-resort backup when all Source types are ad-laden. Default on; set twitchAdSolutions_preferLowQualityBackup=false to disable.
-        scope.FastAutoplayFirstTry = true;// Prepend autoplay (360p) to the iteration when the prior break exhausted all 4 Source types — saves ~1.5s of probe buffering on every break. Auto-resets on Source-tier recovery. Default on as of v67.1.0 (every observed channel is CSAI-only-but-marked). Opt-out: twitchAdSolutions_fastAutoplayFirstTry=false.
+        scope.FastAutoplayFirstTry = false;// Default off since 1.2.0 (opt in: twitchAdSolutions_fastAutoplayFirstTry=true). After one break in which every full-quality type had ads, it started the next 5 breaks on autoplay (usually 360p) without looking for full quality, to save ~1.5s of searching. Opening sessions ahead of the search saves that time instead
         scope.BackupSwapFirst = true;// On ad detect, immediately swap to a backup player-type m3u8 (TTV-AB-style). Avoids MediaSource mixing from strip activity — fewer loading circles in field. Cost: extra fetches on every ad break. Default on; set twitchAdSolutions_backupSwapFirst=false to disable.
         scope.EarlyAdRelease = true;// Default on since v68.5.81 (opt out: twitchAdSolutions_earlyAdRelease=false): once Twitch's live marker is in and 2 live segments follow the held ad block, drop the block from the served playlist and raise MEDIA-SEQUENCE to match, as Twitch does ~30s later
         scope.EarlyReleaseSkipReload = true;// Default on since v68.5.84 (opt out: twitchAdSolutions_earlyReleaseSkipReload=false; needs EarlyAdRelease): after a break whose main playlist was released, skip the end-of-break hard reload; the page reloads after all if playback has not resumed 4s later
@@ -967,6 +967,11 @@ twitch-videoad.js text/javascript
                         parsedUrl.searchParams.delete('parent_domains');
                         url = parsedUrl.toString();
                     }
+                    // Asked together with the new playlist list rather than after it (1.2.0), which saves a round trip on every
+                    // player reload. Never rejects; undefined when nothing is cached.
+                    const knownInfo = StreamInfos[channelName];
+                    const probeUrl = knownInfo && knownInfo.EncodingsM3U8 ? knownInfo.EncodingsM3U8.match(/^https:.*\.m3u8$/m)?.[0] : undefined;
+                    const encodingsProbe = probeUrl ? fetchWithTimeout(realFetch, probeUrl, 8000, 'Cached encodings probe').catch(() => null) : null;
                     return new Promise(function(resolve, reject) {
                         const processAfter = async function(response) {
                             if (response.status == 200) {
@@ -982,9 +987,8 @@ twitch-videoad.js text/javascript
                                     // assume the cached encodings are dead and rebuild from this master.
                                     let cachedEncodingsAlive = false;
                                     try {
-                                        const probeUrl = streamInfo.EncodingsM3U8.match(/^https:.*\.m3u8$/m)?.[0];
-                                        const probeResponse = await fetchWithTimeout(realFetch, probeUrl, 8000, 'Cached encodings probe');
-                                        cachedEncodingsAlive = probeResponse.status === 200;
+                                        const probeResponse = await encodingsProbe;
+                                        cachedEncodingsAlive = streamInfo === knownInfo && probeResponse.status === 200;
                                         // Only the status is wanted, so release the body stream rather than leave a full
                                         // master playlist unconsumed on every master request — an unread body is held
                                         // until GC and keeps its connection from being reused.
@@ -2889,6 +2893,63 @@ twitch-videoad.js text/javascript
             // break start, teardown and on any commit. Set only on AVC streams, so isEnhanced needs no test here.
             const holdingMain = streamInfo.MainHeldForAdsAt > 0;
             if (holdingMain) { playerTypesToTry.length = 0; }
+            // The usher address of a session opened ahead. Keep it the same as the one the search loop below builds.
+            const backupUsherUrl = (spat, candidate) => {
+                const urlInfo = new URL('https://usher.ttvnw.net/api/' + (V2API ? 'v2/' : '') + 'channel/hls/' + streamInfo.ChannelName + '.m3u8' + streamInfo.UsherParams);
+                urlInfo.searchParams.set('sig', spat.signature);
+                urlInfo.searchParams.set('token', spat.value);
+                // Every backup gets its own playback session: the page's play_session_id would tie it to the
+                // page's session and its ad decision (signed out since 68.5.137, every backup since 68.5.140;
+                // TTV-AB 36.0.0 and 42.0.0). Replaced only when present, so the request never gains a parameter
+                // the page did not send.
+                if (urlInfo.searchParams.has('play_session_id')) {
+                    let backupPlaySession = '';
+                    for (let c = 0; c < 32; c++) { backupPlaySession += '0123456789abcdef'.charAt(Math.floor(Math.random() * 16)); }
+                    urlInfo.searchParams.set('play_session_id', backupPlaySession);
+                }
+                // For a candidate carrying a platform suffix only: twizen set the
+                // usher player_type as well as the token's, and that pairing is
+                // what their captures measured. Every other candidate keeps
+                // inheriting the page's param, unchanged.
+                const usherCandidate = parseBackupCandidate(candidate);
+                if (usherCandidate.hasPlatformSuffix) {
+                    urlInfo.searchParams.set('player_type', usherCandidate.playerType);
+                }
+                return urlInfo.href;
+            };
+            // One backup session opened ahead of the search (1.2.0): token, then usher's playlist list. Resolves to its text, or
+            // to '' when anything went wrong: the search then opens that type itself, which logs and counts the refusal. Only
+            // a timeout is passed on, as repeating it would hold the player for another 5-8s. Never rejects.
+            const openBackupAhead = async (candidate, signedOut) => {
+                try {
+                    const tokenResponse = await getAccessToken(streamInfo.ChannelName, candidate, signedOut);
+                    if (tokenResponse.status !== 200) { return { text: '', timedOut: false }; }
+                    const tokenJson = await tokenResponse.json();
+                    const spat = tokenJson?.data?.streamPlaybackAccessToken || tokenJson?.streamPlaybackAccessToken;
+                    if (!spat) { return { text: '', timedOut: false }; }
+                    const usherResponse = await fetchWithTimeout(realFetch, backupUsherUrl(spat, candidate), 8000, 'Usher backup fetch (' + candidate + ', ahead)');
+                    return { text: usherResponse.status === 200 ? await usherResponse.text() : '', timedOut: false };
+                } catch (err) {
+                    return { text: '', timedOut: !!err && (err.name === 'AbortError' || /timeout/i.test(String(err.message))) };
+                }
+            };
+            // While one type is checked, the next ones are already being opened, so an ad-laden type costs a playlist fetch
+            // rather than a whole token, usher and playlist round trip: 1 ahead for the first type, 2 once a type had to be
+            // passed over. Started only from a type that needs a new session itself, so a break served from the cached
+            // session of the last one opens none. Never after a reload (minimal requests), which takes the first answer anyway.
+            const aheadSessions = new Map();
+            const openAhead = (fromIndex) => {
+                const most = isDoingMinimalRequests ? 0 : fromIndex === 0 ? 1 : 2;
+                const signedOut = BackupTokensSignedOut === true && !streamInfo.SignedInBackupFallback;
+                for (let k = fromIndex + 1; k <= fromIndex + most && k < playerTypesToTry.length; k++) {
+                    const type = playerTypesToTry[k];
+                    const failed = streamInfo.FailedBackupPlayerTypes.get(type);
+                    if (aheadSessions.has(type) || streamInfo.BackupEncodingsM3U8Cache[type] || (failed && Date.now() - failed < 5000)) { continue; }
+                    streamInfo.BreakTokenFetches++;
+                    backupColdTokenFetches++;
+                    aheadSessions.set(type, { signedOut: signedOut, session: openBackupAhead(type, signedOut) });
+                }
+            };
             let freezeSwitch = null;// a clean type found during a freeze, reported once the commit is final
             for (let playerTypeIndex = 0; !backupM3u8 && playerTypeIndex < playerTypesToTry.length; playerTypeIndex++) {
                 const playerType = playerTypesToTry[playerTypeIndex];
@@ -2906,6 +2967,26 @@ twitch-videoad.js text/javascript
                     // This caches the m3u8 if it doesn't have ads. If the already existing cache has ads it fetches a new version (second loop)
                     let isFreshM3u8 = false;
                     let encodingsM3u8 = streamInfo.BackupEncodingsM3U8Cache[playerType];
+                    if (!encodingsM3u8) {
+                        openAhead(playerTypeIndex);
+                        const ahead = aheadSessions.get(playerType);
+                        aheadSessions.delete(playerType);
+                        // Not one opened before the stream's tokens went from signed out to signed in: it was refused too.
+                        if (ahead && ahead.signedOut === (BackupTokensSignedOut === true && !streamInfo.SignedInBackupFallback)) {
+                            const opened = await ahead.session;
+                            if (opened.text) {
+                                isFreshM3u8 = true;
+                                encodingsM3u8 = streamInfo.BackupEncodingsM3U8Cache[playerType] = opened.text;
+                                streamInfo.ConsecutiveTokenFetchFailures = 0;
+                                streamInfo.LoggedTokenFailureStreak = false;
+                                if (ahead.signedOut) { streamInfo.SignedOutRefusedTypes.clear(); }
+                            } else if (opened.timedOut) {
+                                console.log('[AD DEBUG] Backup session (' + playerType + ') timed out while opened ahead — trying the next type');
+                                streamInfo.FailedBackupPlayerTypes.set(realPlayerType, Date.now());
+                                break;
+                            }
+                        }
+                    }
                     if (!encodingsM3u8) {
                         isFreshM3u8 = true;
                         backupColdTokenFetches++;
@@ -3103,6 +3184,12 @@ twitch-videoad.js text/javascript
                     }
                 }
             }
+            // A session opened ahead but not needed is kept for a later search, so its token is not wasted.
+            for (const [aheadType, ahead] of aheadSessions) {
+                ahead.session.then((opened) => {
+                    if (opened.text && !streamInfo.BackupEncodingsM3U8Cache[aheadType]) { streamInfo.BackupEncodingsM3U8Cache[aheadType] = opened.text; }
+                });
+            }
             // Held-session recheck (TTV-AB 32.0.0, bd603f93). While the all-ad-laden hold plays, the hold
             // fetched only its own type above. Every other full-quality session this break found ad-laden is
             // rechecked too, on the playlist URL it already has: no new token, so no new viewer session for
@@ -3116,10 +3203,18 @@ twitch-videoad.js text/javascript
             // sessions found ad-laden may share main's numbering and end their ad sooner (2026-12-09, aspen: autoplay
             // numbered from 183 held main, while full-quality sessions numbered in line with it ended 8.5-14.5s first).
             // A rechecked session still faces the numbering check below.
-            if ((holdingLastResort || streamInfo.MainHeldForAdsAt > 0) && heldRecheck && (!backupM3u8 || backupCommitHasAds) && !isEnhanced) {
+            // And while an ad-free but lower-quality autoplay plays (1.2.0): it used to stay for the rest of the break. Only
+            // sessions whose own ad is due to be over are looked at, and one is taken only if it can follow main's numbers,
+            // so the picture is never given up for a session that the check below would refuse.
+            const heightOf = (text) => Number((String(text || '').match(/^\d+x(\d+)/) || [])[1]) || 0;
+            const upgradingQuality = !!backupM3u8 && !backupCommitHasAds && backupPlayerType === 'autoplay' && IsAdStrippingEnabled
+                && heightOf(backupVariantByType.autoplay) > 0 && heightOf(backupVariantByType.autoplay) < heightOf(currentResolution.Resolution);
+            const upgradeEdge = upgradingQuality ? getPlaylistEdgeMs(textStr) : 0;
+            if (heldRecheck && !isEnhanced && (upgradingQuality || ((holdingLastResort || streamInfo.MainHeldForAdsAt > 0) && (!backupM3u8 || backupCommitHasAds)))) {
                 // A session one look into confirming goes first, then the one looked at longest ago, so every session
                 // is seen within a couple of polls rather than the same 4 every time (upstream orders them so too).
                 const heldCandidates = [...heldRecheck.sessions].filter((entry) => !holdingLastResort || entry[0] !== streamInfo.LastCommittedBackupPlayerType)
+                    .filter((entry) => !upgradingQuality || (entry[1].adEnd > 0 && entry[1].adEnd <= upgradeEdge + 2000))
                     .sort((a, b) => ((b[1].cleanEdge > 0) - (a[1].cleanEdge > 0)) || (a[1].lookedAt - b[1].lookedAt)).slice(0, 4);
                 const heldLooks = await Promise.all(heldCandidates.map(async (entry) => {
                     try {
@@ -3156,6 +3251,7 @@ twitch-videoad.js text/javascript
                         }
                         continue;
                     }
+                    if (upgradingQuality && (upgradeEdge - heldEdge > 20000 || !alignBackupNumbering(streamInfo, textStr, look.text))) { continue; }
                     heldSelected = look;
                 }
                 if (heldSelected) {
@@ -5337,9 +5433,33 @@ twitch-videoad.js text/javascript
         if (!reactRootNode) {
             return null;
         }
+        // The lookups below each walk the whole page's component tree (chat included), and the stall monitor runs them every
+        // 600ms. What they found is reused for up to 5s (1.2.0) while both components are still mounted: React cuts a
+        // removed one off from the root, so following its parents up no longer ends there. The player itself is read
+        // from the component every time, so a reload that swaps it is seen at once.
+        const isMounted = (component) => {
+            let fiber = component && component._reactInternals;
+            if (!fiber || !reactRootNode.stateNode) { return false; }
+            while (fiber.return) { fiber = fiber.return; }
+            return fiber.stateNode === reactRootNode.stateNode;
+        };
+        const found = getPlayerAndState.found;
+        if (found && Date.now() - found.at < 5000 && isMounted(found.component) && isMounted(found.state)) {
+            const instance = found.component.props && found.component.props.mediaPlayerInstance;
+            if (instance) {
+                watchPlayerErrors(found.component);
+                return { player: instance.playerInstance || instance, state: found.state };
+            }
+        }
+        getPlayerAndState.found = null;
+        // Nothing found and no player on the page (browsing, settings): look again every 3s, not every tick.
+        if (getPlayerAndState.missedAt && Date.now() - getPlayerAndState.missedAt < 3000 && !document.querySelector('.video-player')) {
+            return { player: null, state: null };
+        }
         // Primary: named property lookup
         let player = findReactNode(reactRootNode, node => node.setPlayerActive && node.props && node.props.mediaPlayerInstance);
         watchPlayerErrors(player);
+        const playerComponent = player;
         player = player && player.props && player.props.mediaPlayerInstance ? player.props.mediaPlayerInstance : null;
         if (player?.playerInstance) {
             player = player.playerInstance;
@@ -5382,6 +5502,10 @@ twitch-videoad.js text/javascript
             }
         } else {
             getPlayerAndState.firstStateNullAt = 0;// reset on successful find
+        }
+        getPlayerAndState.missedAt = !player && !finalPlayerState ? Date.now() : 0;
+        if (player && playerState && isMounted(playerComponent) && isMounted(playerState)) {
+            getPlayerAndState.found = { component: playerComponent, state: playerState, at: Date.now() };
         }
         return  {
             player: player,
@@ -6165,9 +6289,9 @@ twitch-videoad.js text/javascript
             }
         } catch {}
         const lsFastAutoplay = localStorage.getItem('twitchAdSolutions_fastAutoplayFirstTry');
-        if (lsFastAutoplay === 'false') {
-            FastAutoplayFirstTry = false;
-            console.log('[AD DEBUG] FastAutoplayFirstTry disabled via localStorage — full Source-tier probe on every break');
+        if (lsFastAutoplay === 'true') {
+            FastAutoplayFirstTry = true;
+            console.log('[AD DEBUG] FastAutoplayFirstTry enabled via localStorage — low quality first after a break in which every full-quality type had ads');
         }
         const lsBackupSwapFirst = localStorage.getItem('twitchAdSolutions_backupSwapFirst');
         if (lsBackupSwapFirst === 'false') {

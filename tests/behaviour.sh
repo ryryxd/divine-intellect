@@ -4,6 +4,8 @@
 # failure is that kind before accepting it. Needs network access to GitHub.
 # Expected since 1.1.0, all from deliberate changes: "platform: ... site-PS4 is back in the list", "channel_home_live and
 # dashboard are tried right after site" (new search order), "hold-main: the numbering check is identical" (renumbering).
+# Expected since 1.2.0: "held-session recheck: ... identical in all four vaft files" (variant comparison) and "right after a
+# reload ... fast-autoplay head lost" (FastAutoplayFirstTry is off by default, so breaks no longer start in low quality).
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)

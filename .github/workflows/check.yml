@@ -9,3 +9,4 @@ jobs:
       - uses: actions/checkout@v4
       - run: node tests/safety.js
       - run: node tests/numbering.js
+      - run: node tests/search.js
