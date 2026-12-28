@@ -1,0 +1,13 @@
+#!/bin/sh
+# Runs the original project's behaviour tests, at the fixed commit we started from, against our script.
+# Tests that compare its script variants with each other can fail once ours differs: check each
+# failure is that kind before accepting it. Needs network access to GitHub.
+set -e
+here=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git clone -q https://github.com/ryanbr/TwitchAdSolutions "$tmp/base"
+git -C "$tmp/base" checkout -q 1d1fb240ca90fcd9e07054475623523ae21dd9f8
+cp "$here/twitch-adblock.js" "$tmp/base/vaft/vaft-ublock-origin.js"
+cd "$tmp/base"
+node tests/test-shipped.js
