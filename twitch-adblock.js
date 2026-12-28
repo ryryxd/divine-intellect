@@ -2935,7 +2935,8 @@ twitch-videoad.js text/javascript
             };
             // While one type is checked, the next ones are already being opened, so an ad-laden type costs a playlist fetch
             // rather than a whole token, usher and playlist round trip: 1 ahead for the first type, 2 once a type had to be
-            // passed over. Started only from a type that needs a new session itself, so a break served from the cached
+            // passed over. For the first type it starts once that type has its playlist list: it is usually ad-free, and two
+            // openings side by side made it slower (live runs of 2026-12-28: 465ms on average against 411ms alone). Started only from a type that needs a new session itself, so a break served from the cached
             // session of the last one opens none. Never after a reload (minimal requests), which takes the first answer anyway.
             const aheadSessions = new Map();
             const openAhead = (fromIndex) => {
@@ -2968,7 +2969,7 @@ twitch-videoad.js text/javascript
                     let isFreshM3u8 = false;
                     let encodingsM3u8 = streamInfo.BackupEncodingsM3U8Cache[playerType];
                     if (!encodingsM3u8) {
-                        openAhead(playerTypeIndex);
+                        if (playerTypeIndex > 0) { openAhead(playerTypeIndex); }
                         const ahead = aheadSessions.get(playerType);
                         aheadSessions.delete(playerType);
                         // Not one opened before the stream's tokens went from signed out to signed in: it was refused too.
@@ -3067,6 +3068,7 @@ twitch-videoad.js text/javascript
                             }
                         }
                     }
+                    if (isFreshM3u8 && playerTypeIndex === 0) { openAhead(0); }
                     if (encodingsM3u8) {
                         try {
                             const streamM3u8Url = getStreamUrlForResolution(encodingsM3u8, currentResolution, streamInfo, isEnhanced && !!streamInfo.ModifiedM3U8 && streamInfo.IsUsingModifiedM3U8);
