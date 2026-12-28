@@ -1,0 +1,35 @@
+// Runs the shipped renumbering on playlists shaped like the ones Twitch served on 2026-12-28 (jynxzi).
+const fs = require('fs'), path = require('path'), assert = require('assert');
+const src = fs.readFileSync(path.join(__dirname, '..', 'twitch-adblock.js'), 'utf8');
+const grab = (name) => { const a = src.indexOf('    function ' + name + '('); return src.slice(a, src.indexOf('\n    }\n', a) + 7); };
+const { read, align } = new Function(grab('readSegmentNumbers') + grab('alignBackupNumbering') + 'return { read: readSegmentNumbers, align: alignBackupNumbering };')();
+const T0 = Date.parse('2026-12-28T23:07:48.938Z');
+const seg = (ms, live, secs = 2) => '#EXT-X-PROGRAM-DATE-TIME:' + new Date(ms).toISOString() + '\n#EXTINF:' + secs.toFixed(3) + ',' + (live ? 'live' : 'Amazon|1') + '\nhttps://x/' + ms + '.ts\n';
+// A clean session: segment number = live number, 2s each, #8204 at T0.
+const clean = (first, n) => '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:' + first + '\n#EXT-X-TWITCH-LIVE-SEQUENCE:' + first + '\n#EXT-X-TWITCH-ELAPSED-SECS:100.000\n'
+    + Array.from({ length: n }, (_, i) => seg(T0 + (first - 8204 + i) * 2000, true)).join('') + '#EXT-X-TWITCH-PREFETCH:https://x/p\n';
+// Main opened on a 15.2s pre-roll at 23:08:12.938: 8 ad segments numbered from 0, then live #8 = live number 8224.
+const adStart = T0 + 24000;
+const main = (ads, live) => '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-DISCONTINUITY\n'
+    + Array.from({ length: ads }, (_, i) => seg(adStart + i * 2000, false, i === 7 ? 1.235 : 2)).join('')
+    + (live ? '#EXT-X-DISCONTINUITY\n#EXT-X-TWITCH-LIVE-SEQUENCE:8224\n' + Array.from({ length: live }, (_, i) => seg(adStart + 15235 + i * 2000, true)).join('') : '');
+const liveOf = (text) => Object.fromEntries(read(text).filter((s) => s.live !== null).map((s) => [s.live, s.seq]));
+
+const info = { MainLiveOffset: null };
+const first = align(info, main(4, 0), clean(8204, 14));
+assert.strictEqual(info.MainLiveOffset, 8216, 'offset from time stamps equals the one main shows later (8224 - 8)');
+assert.deepStrictEqual(read(first).map((s) => s.seq), [0, 1], 'starts at main number 0, older segments dropped');
+assert.ok(first.includes('#EXT-X-TWITCH-ELAPSED-SECS:124\n') && first.includes('#EXT-X-TWITCH-PREFETCH:'));
+// Every later poll keeps the same number for the same segment, and so does main when it comes back.
+for (let first8 = 8205; first8 < 8230; first8++) for (const [live, seq] of Object.entries(liveOf(align(info, main(8, 0), clean(first8, 14))))) assert.strictEqual(seq, live - 8216);
+for (const [live, seq] of Object.entries(liveOf(main(8, 4)))) assert.strictEqual(seq, live - 8216, 'main continues in the same numbers');
+assert.strictEqual(align({ MainLiveOffset: null }, main(8, 4), clean(8204, 14)) !== null, true);
+// Mid-stream: main at 8000+ with a session numbered from 0 behind it.
+const own0 = clean(8204, 14).replace('MEDIA-SEQUENCE:8204', 'MEDIA-SEQUENCE:5');
+assert.strictEqual(read(align({ MainLiveOffset: null }, clean(8202, 14), own0))[0].seq, 8204);
+// Refused rather than guessed: ads at the backup's edge, no live numbers, nothing left to serve, garbage.
+assert.strictEqual(align({ MainLiveOffset: null }, main(4, 0), main(4, 0)), null);
+assert.strictEqual(align({ MainLiveOffset: null }, main(4, 0), clean(8204, 14).replace(/#EXT-X-TWITCH-LIVE.*\n/, '')), null);
+assert.strictEqual(align({ MainLiveOffset: null }, main(4, 0), clean(8204, 5)), null);
+for (const bad of ['', null, undefined, '#EXTM3U']) { assert.strictEqual(align({ MainLiveOffset: null }, main(4, 0), bad), null); assert.strictEqual(align({ MainLiveOffset: null }, bad, clean(8204, 14)), null); }
+console.log('numbering tests passed');

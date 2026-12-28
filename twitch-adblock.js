@@ -38,7 +38,7 @@ twitch-videoad.js text/javascript
     }
     'use strict';
     const ourTwitchAdSolutionsVersion = 230;// Used to prevent conflicts with outdated versions of the scripts
-    console.log('[AD DEBUG] divine-intellect 1.0.0, base v' + ourTwitchAdSolutionsVersion + ' loading');
+    console.log('[AD DEBUG] divine-intellect 1.1.0, base v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -75,13 +75,13 @@ twitch-videoad.js text/javascript
         scope.UriAttributeRegex = /URI="([^"]+)"/;
         scope.ClientID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
         scope.BackupPlayerTypes = [
-            // 'site-PS4' ('site' on platform ps4, v691 / 68.5.23) removed in 68.5.117: kept for prerolls only, after two
-            // clean ones on 2026-12-01, it had ads on both prerolls logged since (2026-12-07 jynxzi, 2026-12-08 tfue).
-            // Order matters: first clean type wins. 'embed' moved to end — field-observed
-            // Twitch returns GQL 'server error' for streamPlaybackAccessToken on embed when
-            // requested from twitch.tv origin, wasting ~200-400ms per break as first-try.
-            // Kept in case it ever succeeds on some channel/user combo.
+            // Order matters: first clean type wins.
             'site',//Source
+            // 'embed' and 'site-PS4' tried early (1.1.0): on 2026-12-28, signed out, they were the only two clean on every try
+            // on an ad-heavy channel (eslcs) where the others mostly had ads, while on jynxzi, joe_bartolozzi and pge4
+            // embed had the ad and site did not. The two kinds complement each other.
+            'embed',//Source
+            'site-PS4',//Source, platform ps4
             // 'site' with platform ios (testing 715.0.70, release 68.5.112). AdGuard Extra requests
             // every backup token as platform "ios". First field break (2026-12-07, testing 786): clean at
             // the playing 1080p60 AVC rendition when site had ads. Not yet shown cleaner than a fresh web
@@ -92,7 +92,6 @@ twitch-videoad.js text/javascript
             'dashboard',//Source: the creator dashboard's player (TTV-AB 31.0.0)
             'popout',//Source
             'mobile_web',//Mobile
-            'embed',//Source (unreliable — see note above)
             // 'autoplay' (360p) removed: when committed as cycle backup, the player gets stuck
             // in an endless loading circle after the CSAI-only path releases the backup —
             // autoplay variants don't transition cleanly back to main stream variants.
@@ -211,6 +210,7 @@ twitch-videoad.js text/javascript
             PinnedBackupPlayerType: null,
             LastCommittedBackupPlayerType: null,
             AllBackupsAdLadenAt: 0,
+            MainLiveOffset: null,// this break: Twitch's live number minus main's own segment number (alignBackupNumbering)
             MainHeldForAdsAt: 0,// main held through the ad because the backup on offer is a separate session numbered far behind it
             HeldSessionRecheck: null,// the hold's recheck of this break's ad-laden sessions: { sessions: Map<type, session>, counts for the end-of-break line }
             LoggedEarlyReloadSkipThisBreak: false,
@@ -481,6 +481,8 @@ twitch-videoad.js text/javascript
                     ${noteBackupCommit.toString()}
                     ${describeReleaseJump.toString()}
                     ${describeBackupSwitch.toString()}
+                    ${readSegmentNumbers.toString()}
+                    ${alignBackupNumbering.toString()}
                     ${noteSignedOutBackupFailure.toString()}
                     ${fetchWithTimeout.toString()}
                     ${removeClientSideAdSlotMarkers.toString()}
@@ -2077,6 +2079,84 @@ twitch-videoad.js text/javascript
             return '';
         }
     }
+    // A playlist's segments with their numbers. Twitch numbers live segments the same way in every session with
+    // #EXT-X-TWITCH-LIVE-SEQUENCE (header: the first listed segment; repeated after an ad block), whatever
+    // MEDIA-SEQUENCE the session itself uses. live is null on ad segments. Serialized into the worker blob.
+    function readSegmentNumbers(text) {
+        const segs = [];
+        if (typeof text !== 'string') { return segs; }
+        let seq = parseInt((text.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1], 10);
+        if (!Number.isFinite(seq)) { return segs; }
+        const lines = text.split('\n');
+        let live = null, pdt = 0, start = -1;
+        for (let i = 0; i < lines.length; i++) {
+            const l = lines[i];
+            if (l.startsWith('#EXT-X-TWITCH-LIVE-SEQUENCE:')) {
+                live = parseInt(l.slice(28), 10);
+                if (!Number.isFinite(live)) { live = null; }
+            } else if (l.startsWith('#EXT-X-PROGRAM-DATE-TIME:')) {
+                pdt = Date.parse(l.slice(25).trim()) || 0;
+                if (start < 0) { start = i; }
+            } else if (l.startsWith('#EXT-X-DISCONTINUITY')) {
+                if (start < 0) { start = i; }
+            } else if (l.startsWith('#EXTINF:')) {
+                const isLive = l.includes(',live');
+                if (!isLive) { live = null; }
+                segs.push({ seq: seq++, live: live, pdt: pdt, secs: parseFloat(l.slice(8)) || 0, line: start < 0 ? i : start });
+                if (live !== null) { live++; }
+                pdt = 0;
+                start = -1;
+            }
+        }
+        return segs;
+    }
+    // Renumbers an ad-free backup into main's own segment numbers, so the player can move to it and back without
+    // waiting for numbers it already has. A session opened during a pre-roll is numbered from 0 while a clean one
+    // carries Twitch's live number (thousands), and the clean one used to be refused for that: a black screen for
+    // the whole ad (2026-12-28, jynxzi: a clean backup found 0.8s in, 15s of black). Main's offset comes from its own
+    // live segments, or while it lists only ads from the time stamps, and is kept for the break so numbers never
+    // jump between polls. Segments older than main's number 0 are dropped. Returns null when it cannot be done.
+    // Idea of using the live numbering: chardido/twizen-adblock. Serialized into the worker blob.
+    function alignBackupNumbering(streamInfo, mainText, backupText) {
+        const backup = readSegmentNumbers(backupText);
+        const newest = backup[backup.length - 1];
+        if (!newest || newest.live === null) { return null; }
+        if (streamInfo.MainLiveOffset === null) {
+            const main = readSegmentNumbers(mainText);
+            const mainLive = main.filter((x) => x.live !== null).pop();
+            if (mainLive) {
+                streamInfo.MainLiveOffset = mainLive.live - mainLive.seq;
+            } else if (main.length && main[0].pdt > 0 && newest.pdt > 0 && newest.secs > 0) {
+                const liveAtMainStart = newest.live + Math.round((main[0].pdt - newest.pdt) / (newest.secs * 1000));
+                streamInfo.MainLiveOffset = liveAtMainStart - main[0].seq;
+            } else {
+                return null;
+            }
+        }
+        const shift = newest.live - newest.seq - streamInfo.MainLiveOffset;
+        const firstKept = backup.findIndex((x) => x.seq + shift >= 0);
+        if (firstKept < 0) { return null; }
+        const droppedSecs = backup.slice(0, firstKept).reduce((sum, x) => sum + x.secs, 0);
+        const from = backup[0].line, to = backup[firstKept].line;
+        const out = [];
+        const lines = backupText.split('\n');
+        for (let i = 0; i < lines.length; i++) {
+            const l = lines[i];
+            if (i >= from && i < to) {
+                if (l.startsWith('#EXT-X-DATERANGE')) { out.push(l); }
+            } else if (l.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
+                out.push('#EXT-X-MEDIA-SEQUENCE:' + (backup[firstKept].seq + shift));
+            } else if (firstKept > 0 && i < from && l.startsWith('#EXT-X-TWITCH-LIVE-SEQUENCE:')) {
+                if (backup[firstKept].live !== null) { out.push('#EXT-X-TWITCH-LIVE-SEQUENCE:' + backup[firstKept].live); }
+            } else if (firstKept > 0 && l.startsWith('#EXT-X-TWITCH-ELAPSED-SECS:')) {
+                const elapsed = parseFloat(l.slice(27));
+                out.push(Number.isFinite(elapsed) ? '#EXT-X-TWITCH-ELAPSED-SECS:' + Number((elapsed + droppedSecs).toFixed(3)) : l);
+            } else {
+                out.push(l);
+            }
+        }
+        return out.join('\n');
+    }
     function describeReleaseJump(fromText, toText) {
         const read = (t) => {
             if (typeof t !== 'string') { return null; }
@@ -2367,6 +2447,7 @@ twitch-videoad.js text/javascript
                 streamInfo.AllBackupsAdLadenAt = 0;
                 streamInfo.HeldSessionRecheck = null;
                 streamInfo.MainHeldForAdsAt = 0;
+                streamInfo.MainLiveOffset = null;
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.EarlyReleasedSources.clear();
                 streamInfo.EarlyReleaseCarryOver = false;
@@ -3145,7 +3226,15 @@ twitch-videoad.js text/javascript
                 const mainEndNow = mainSeqNow + (textStr.match(/^#EXTINF:/gm) || []).length;
                 const backupEndNow = backupSeqNow + (backupM3u8.match(/^#EXTINF:/gm) || []).length;
                 const numberedAhead = !numberedBehind && !edgeBehind && Number.isFinite(mainEndNow) && Number.isFinite(backupEndNow) && backupEndNow > mainEndNow + 10;
-                if (numberedBehind || edgeBehind || numberedAhead) {
+                // An ad-free backup is renumbered into main's numbers and served, instead of being refused.
+                const aligned = (numberedBehind || numberedAhead) && !backupCommitHasAds && edgeBehindMs <= 20000 ? alignBackupNumbering(streamInfo, textStr, backupM3u8) : null;
+                if (aligned) {
+                    if (!streamInfo.BreakCommitNotes.has('aligned')) {
+                        streamInfo.BreakCommitNotes.add('aligned');
+                        console.log('[AD DEBUG] Renumbered the ' + backupPlayerType + ' backup to follow main: its newest segment #' + backupEndNow + ' against main\'s #' + mainEndNow + ', now starting at ' + (aligned.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1] + ' with ' + (aligned.match(/^#EXTINF:/gm) || []).length + ' segment(s)');
+                    }
+                    backupM3u8 = aligned;
+                } else if (numberedBehind || edgeBehind || numberedAhead) {
                     if (!streamInfo.BreakCommitNotes.has('mainheld')) {
                         streamInfo.BreakCommitNotes.add('mainheld');
                         console.log('[AD DEBUG] Holding the main stream through the ad: the ' + backupPlayerType + ' backup '
@@ -3513,6 +3602,7 @@ twitch-videoad.js text/javascript
                 streamInfo.AllBackupsAdLadenAt = 0;
                 streamInfo.HeldSessionRecheck = null;// read by the held-sessions line above
                 streamInfo.MainHeldForAdsAt = 0;
+                streamInfo.MainLiveOffset = null;
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.EarlyReleaseCarryOver = streamInfo.EarlyReleasedSources.has('main');
                 streamInfo.EarlyReleasedSources.clear();
