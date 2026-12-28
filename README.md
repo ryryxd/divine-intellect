@@ -8,7 +8,10 @@ An independently maintained Twitch ad-blocking script for uBlock Origin on Firef
 2. Settings, "I am an advanced user", cog icon: set `userResourcesLocation` to
    `https://raw.githubusercontent.com/ryryxd/divine-intellect/main/twitch-adblock.js`
 
-uBlock Origin downloads the script again whenever its filter lists update.
+3. Filter lists, Import: `https://raw.githubusercontent.com/ryryxd/divine-intellect/main/auto-update.txt`, then Apply changes
+
+uBlock Origin downloads the script again whenever a filter list updates. The list in step 3 blocks nothing; it expires
+every 4 hours, so new versions arrive within hours while Firefox is open. To update at once, click the clock icon next to it.
 
 ## Maintenance
 

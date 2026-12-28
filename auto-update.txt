@@ -1,0 +1,5 @@
+! Title: divine-intellect auto-update
+! Expires: 4 hours
+! Homepage: https://github.com/ryryxd/divine-intellect
+! This list blocks nothing. uBlock Origin downloads the script in userResourcesLocation again each time any
+! filter list updates, so a list that expires every 4 hours (uBlock Origin's minimum) keeps the script current.
