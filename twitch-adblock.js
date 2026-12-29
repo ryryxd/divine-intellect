@@ -38,7 +38,7 @@ twitch-videoad.js text/javascript
     }
     'use strict';
     const ourTwitchAdSolutionsVersion = 230;// Used to prevent conflicts with outdated versions of the scripts
-    console.log('[AD DEBUG] divine-intellect 1.2.0, base v' + ourTwitchAdSolutionsVersion + ' loading');
+    console.log('[AD DEBUG] divine-intellect 1.3.0, base v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -76,12 +76,13 @@ twitch-videoad.js text/javascript
         scope.ClientID = 'kimne78kx3ncx6brgo4mv6wki5h1ko';
         scope.BackupPlayerTypes = [
             // Order matters: first clean type wins.
+            // Measured 2026-12-28/29, signed out: on 89 live channels site-PS4 had an ad on none, site on 8 and embed on 26, and
+            // on those 8 every other type had one too. Repeated on 8 channels, 5 times each: site-PS4 clean 40 of 40, site 14.
+            // Same qualities as site. Twitch may close this any day: site is opened alongside, so falling back costs nothing.
+            'site-PS4',//Source, platform ps4 (first since 1.3.0)
             'site',//Source
-            // 'embed' and 'site-PS4' tried early (1.1.0): on 2026-12-28, signed out, they were the only two clean on every try
-            // on an ad-heavy channel (eslcs) where the others mostly had ads, while on jynxzi, joe_bartolozzi and pge4
-            // embed had the ad and site did not. The two kinds complement each other.
+            // Its ad is decided apart from the others: on eslcs it was clean where the web types had ads (1.1.0).
             'embed',//Source
-            'site-PS4',//Source, platform ps4
             // 'site' with platform ios (testing 715.0.70, release 68.5.112). AdGuard Extra requests
             // every backup token as platform "ios". First field break (2026-12-07, testing 786): clean at
             // the playing 1080p60 AVC rendition when site had ads. Not yet shown cleaner than a fresh web

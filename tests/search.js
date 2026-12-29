@@ -42,7 +42,7 @@ function world(clean, adSecs, tokenFails) {
     // First type clean: served at once, and at most one session opened that was not needed.
     let w = world(() => true, () => 30);
     await w.poll(0);
-    assert.strictEqual(w.si.ActiveBackupPlayerType, 'site');
+    assert.strictEqual(w.si.ActiveBackupPlayerType, 'site-PS4');
     assert.ok(w.tokens.length <= 2, 'opened ' + w.tokens);
     // Order still decides, not speed: the first clean type in the list wins.
     w = world((t) => t === 'site-IOS' || t === 'dashboard', () => 30);
