@@ -27,6 +27,10 @@ assert.strictEqual(align({ MainLiveOffset: null }, main(8, 4), clean(8204, 14)) 
 // Mid-stream: main at 8000+ with a session numbered from 0 behind it.
 const own0 = clean(8204, 14).replace('MEDIA-SEQUENCE:8204', 'MEDIA-SEQUENCE:5');
 assert.strictEqual(read(align({ MainLiveOffset: null }, clean(8202, 14), own0))[0].seq, 8204);
+// A clean session running up to 5 segments late on a pre-roll is moved up so its newest two play at once, and keeps its numbers.
+const lateInfo = { MainLiveOffset: null };
+assert.deepStrictEqual(read(align(lateInfo, main(4, 0), clean(8199, 14))).map((s) => [s.live, s.seq]), [[8211, 0], [8212, 1]]);
+assert.deepStrictEqual(read(align(lateInfo, main(6, 0), clean(8201, 14))).map((s) => [s.live, s.seq]), [[8211, 0], [8212, 1], [8213, 2], [8214, 3]]);
 // Refused rather than guessed: ads at the backup's edge, no live numbers, nothing left to serve, garbage.
 assert.strictEqual(align({ MainLiveOffset: null }, main(4, 0), main(4, 0)), null);
 assert.strictEqual(align({ MainLiveOffset: null }, main(4, 0), clean(8204, 14).replace(/#EXT-X-TWITCH-LIVE.*\n/, '')), null);

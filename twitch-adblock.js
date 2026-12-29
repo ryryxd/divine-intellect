@@ -2134,7 +2134,13 @@ twitch-videoad.js text/javascript
                 streamInfo.MainLiveOffset = mainLive.live - mainLive.seq;
             } else if (main.length && main[0].pdt > 0 && newest.pdt > 0 && newest.secs > 0) {
                 const liveAtMainStart = newest.live + Math.round((main[0].pdt - newest.pdt) / (newest.secs * 1000));
-                streamInfo.MainLiveOffset = liveAtMainStart - main[0].seq;
+                // A backup some seconds behind live has nothing, or one segment, from main's number 0 on. On a pre-roll nothing has
+                // played yet, so its numbers are moved up until its newest two segments fit and it plays at once: waiting for it
+                // left the player with numbers it had used up on the blanked ad (2026-12-29: 16s of black). When main returns,
+                // the player skips as much as the backup was late. More than 5 segments late: not yet.
+                const late = main[0].seq === 0 ? Math.max(0, 1 - (newest.live - liveAtMainStart)) : 0;
+                if (late > 5) { return null; }
+                streamInfo.MainLiveOffset = liveAtMainStart - main[0].seq - late;
             } else {
                 return null;
             }
