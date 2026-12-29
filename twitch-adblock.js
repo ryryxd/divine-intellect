@@ -38,7 +38,7 @@ twitch-videoad.js text/javascript
     }
     'use strict';
     const ourTwitchAdSolutionsVersion = 230;// Used to prevent conflicts with outdated versions of the scripts
-    console.log('[AD DEBUG] divine-intellect 1.4.0, base v' + ourTwitchAdSolutionsVersion + ' loading');
+    console.log('[AD DEBUG] divine-intellect 1.4.1, base v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -635,7 +635,10 @@ twitch-videoad.js text/javascript
                 twitchWorkers.length = 0;
                 twitchWorkers.push(this);
                 this.addEventListener('message', (e) => {
-                    if (e.data.key == 'UpdateAdBlockBanner') {
+                    if (e.data.key == 'SlowPlaylist') {
+                        playerBufferState.reportSlowAt = Date.now();
+                        playerBufferState.reportSlowMs = Number(e.data.ms);
+                    } else if (e.data.key == 'UpdateAdBlockBanner') {
                         playerBufferState.lastWorkerPollAt = Date.now();
                         playerBufferState.reportBackup = e.data.activeBackupPlayerType;
                         playerBufferState.reportMidroll = e.data.isMidroll;
@@ -935,7 +938,9 @@ twitch-videoad.js text/javascript
                         const processAfter = async function(response) {
                             if (response.status === 200) {
                                 const rawText = await response.text();
+                                const startedAt = Date.now();
                                 const processedText = removeClientSideAdSlotMarkers(await processM3U8(url, rawText, realFetch));
+                                if (Date.now() - startedAt > 1500) { postMessage({ key: 'SlowPlaylist', ms: Date.now() - startedAt }); }
                                 if (CapturePlaylists) {
                                     // Report a failure once instead of swallowing it. A bare
                                     // `catch {}` here is exactly how v68.5.35's missing blob entry
@@ -4083,7 +4088,9 @@ twitch-videoad.js text/javascript
         inAdBreak: false,
         vaftEverUnmuted: false,
         reportBackup: null,// for the problem report only: what the worker last said it was serving. Checked against a list before use
-        reportMidroll: false
+        reportMidroll: false,
+        reportSlowAt: 0,// when the worker last said it spent over 1.5s on one playlist, and how long
+        reportSlowMs: 0
     };
     // play() hands back a promise whose rejection tells apart the browser refusing the call
     // (NotAllowedError — autoplay policy on a backgrounded tab) from a play() that went through
@@ -5446,7 +5453,7 @@ twitch-videoad.js text/javascript
     //   Other scripts on the page can forge worker messages, so even the backup type is only used if it is on the list.
     // - Only a real click copies (isTrusted), so a page script cannot use the button to fill the clipboard.
     // - It only looks: it never touches the player, and an error in it stops here.
-    const ReportVersion = '1.4.0';
+    const ReportVersion = '1.4.1';
     const ReportBackupTypes = ['site-PS4', 'site', 'embed', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'autoplay'];
     // Pages whose address looks like a channel's.
     const ReportNotChannels = ['directory', 'settings', 'inventory', 'wallet', 'subscriptions', 'friends', 'search', 'downloads', 'turbo', 'prime', 'drops', 'jobs', 'p', 'store', 'videos', 'following', 'login', 'signup', 'payments', 'messages', 'notifications', 'bits', 'redeem', 'logout'];
@@ -5455,9 +5462,10 @@ twitch-videoad.js text/javascript
         backup: 'ad-free copy in use: ', noBackup: 'no ad-free copy in use', allAds: 'every copy had ads', stripping: 'cutting ads out of the stream',
         frozen: 'playback stopped', moving: 'playback moving again after # s', stillPicture: 'picture frozen while sound kept playing', pictureBack: 'picture moving again after # s',
         reload: 'script reloaded the player', nudge: 'script paused and resumed the player', crash: 'video worker error',
-        height: 'picture is now #p', paused: 'paused', resumed: 'unpaused', hidden: 'tab in background', shown: 'tab in front'
+        height: 'picture is now #p', paused: 'paused', starved: 'paused by itself with no video left', resumed: 'unpaused',
+        noList: 'no new playlist for # s', slow: 'script took # s over a playlist', hidden: 'tab in background', shown: 'tab in front'
     };
-    const reportState = { events: [], channel: null, last: null, stuckAt: 0, stuckNoted: false, stillAt: 0, stillNoted: false, adAt: 0, button: null };
+    const reportState = { events: [], channel: null, last: null, stuckAt: 0, stuckNoted: false, stillAt: 0, stillNoted: false, adAt: 0, reallyPaused: false, button: null };
     function reportChannelName(pathname) {
         const m = /^\/([a-z0-9_]{1,25})\/?$/i.exec(String(pathname));
         return m && !ReportNotChannels.includes(m[1].toLowerCase()) ? m[1].toLowerCase() : null;
@@ -5492,9 +5500,10 @@ twitch-videoad.js text/javascript
             frames: quality ? quality.totalVideoFrames : -1, height: video ? video.videoHeight : 0, hidden: isDocumentHidden(),
             ad: !!playerBufferState.inAdBreak, midroll: !!playerBufferState.reportMidroll, allAds: !!playerBufferState.allBackupsAdLaden, stripping: !!isActivelyStrippingAds,
             backup: ReportBackupTypes.includes(playerBufferState.reportBackup) ? playerBufferState.reportBackup : null,
-            reloadAt: playerBufferState.lastReloadAt, fixAt: playerBufferState.lastFixTime, crashAt: (playerBufferState.ivsCrashTimes || []).slice(-1)[0] || 0
+            reloadAt: playerBufferState.lastReloadAt, fixAt: playerBufferState.lastFixTime, crashAt: (playerBufferState.ivsCrashTimes || []).slice(-1)[0] || 0,
+            listAt: playerBufferState.lastWorkerPollAt || 0, slowAt: playerBufferState.reportSlowAt
         };
-        const was = reportState.last || { at: now, video: video, time: -1, paused: is.paused, frames: -1, height: 0, hidden: is.hidden, ad: false, allAds: false, stripping: false, backup: null, reloadAt: is.reloadAt, fixAt: is.fixAt, crashAt: is.crashAt };
+        const was = reportState.last || { at: now, video: video, time: -1, paused: is.paused, frames: -1, height: 0, hidden: is.hidden, ad: false, allAds: false, stripping: false, backup: null, reloadAt: is.reloadAt, fixAt: is.fixAt, crashAt: is.crashAt, listAt: is.listAt, slowAt: is.slowAt };
         reportState.last = is;
         if (is.hidden !== was.hidden) { noteForReport(is.hidden ? 'hidden' : 'shown'); }
         if (is.ad && !was.ad) { reportState.adAt = now; noteForReport(is.midroll ? 'midroll' : 'preroll'); }
@@ -5506,7 +5515,13 @@ twitch-videoad.js text/javascript
         if (is.fixAt !== was.fixAt && is.reloadAt === was.reloadAt) { noteForReport('nudge'); }
         if (is.crashAt !== was.crashAt) { noteForReport('crash'); }
         if (is.height && is.height !== was.height) { noteForReport('height', is.height); }
-        if (is.paused !== was.paused) { noteForReport(is.paused ? 'paused' : 'resumed'); }
+        // Twitch's player pauses its own video when nothing is left to play; it looks like someone pressed pause (1.4.1, ahmpy 2026-12-29).
+        if (is.paused !== was.paused) { noteForReport(!is.paused ? 'resumed' : isPlayerBufferingPause() ? 'starved' : 'paused'); }
+        // Playlists come every 2-4s while a stream runs. Noted once the next one is there; not after a real pause, when Twitch stops asking.
+        if (is.listAt !== was.listAt && was.listAt && is.listAt - was.listAt >= 8000 && !reportState.reallyPaused) { noteForReport('noList', (is.listAt - was.listAt) / 1000); }
+        if (is.listAt !== was.listAt || is.video !== was.video) { reportState.reallyPaused = false; }
+        if (is.paused && !isPlayerBufferingPause()) { reportState.reallyPaused = true; }
+        if (is.slowAt !== was.slowAt) { noteForReport('slow', playerBufferState.reportSlowMs / 1000); }
         // The computer slept or the browser held the timer back: nothing can be said about the time in between.
         const gap = now - was.at > 5000;
         const playing = !!video && !is.paused && !is.ended;
