@@ -210,6 +210,8 @@ twitch-videoad.js text/javascript
             PinnedBackupPlayerType: null,
             LastCommittedBackupPlayerType: null,
             AllBackupsAdLadenAt: 0,
+            MainHeldRetryType: '',// a clean backup that did not fit main's numbers yet, looked at again on the next polls
+            MainHeldRetries: 0,
             MainLiveOffset: null,// this break: Twitch's live number minus main's own segment number (alignBackupNumbering)
             MainHeldForAdsAt: 0,// main held through the ad because the backup on offer is a separate session numbered far behind it
             HeldSessionRecheck: null,// the hold's recheck of this break's ad-laden sessions: { sessions: Map<type, session>, counts for the end-of-break line }
@@ -2452,6 +2454,8 @@ twitch-videoad.js text/javascript
                 streamInfo.HeldSessionRecheck = null;
                 streamInfo.MainHeldForAdsAt = 0;
                 streamInfo.MainLiveOffset = null;
+                streamInfo.MainHeldRetryType = '';
+                streamInfo.MainHeldRetries = 0;
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.EarlyReleasedSources.clear();
                 streamInfo.EarlyReleaseCarryOver = false;
@@ -2893,6 +2897,10 @@ twitch-videoad.js text/javascript
             // break start, teardown and on any commit. Set only on AVC streams, so isEnhanced needs no test here.
             const holdingMain = streamInfo.MainHeldForAdsAt > 0;
             if (holdingMain) { playerTypesToTry.length = 0; }
+            // Except a clean backup that was refused only because it does not reach main's first number yet (1.2.0): a session
+            // running some seconds behind live fits a poll or two later, and giving it up blacked out the whole pre-roll.
+            // The same session is looked at again, so this costs no new token.
+            if (holdingMain && streamInfo.MainHeldRetryType && streamInfo.BackupEncodingsM3U8Cache[streamInfo.MainHeldRetryType]) { playerTypesToTry.push(streamInfo.MainHeldRetryType); }
             // The usher address of a session opened ahead. Keep it the same as the one the search loop below builds.
             const backupUsherUrl = (spat, candidate) => {
                 const urlInfo = new URL('https://usher.ttvnw.net/api/' + (V2API ? 'v2/' : '') + 'channel/hls/' + streamInfo.ChannelName + '.m3u8' + streamInfo.UsherParams);
@@ -3343,6 +3351,9 @@ twitch-videoad.js text/javascript
                                     : 'runs ' + (edgeBehindMs / 1000).toFixed(1) + 's behind main (newest segment dated that much earlier), and the player would skip that much of the stream when main returns')
                             + (streamInfo.AdBreakStartedAt ? ' (' + ((Date.now() - streamInfo.AdBreakStartedAt) / 1000).toFixed(1) + 's into the break)' : ''));
                     }
+                    const lookAgain = !backupCommitHasAds && !edgeBehind && edgeBehindMs <= 20000 && !heldServedType && streamInfo.MainHeldRetries < 10;
+                    streamInfo.MainHeldRetryType = lookAgain ? backupPlayerType : '';
+                    if (lookAgain) { streamInfo.MainHeldRetries++; }
                     streamInfo.MainHeldForAdsAt = Date.now();
                     streamInfo.AllBackupsAdLadenAt = 0;// the backup hold and its recheck would only offer such sessions again
                     streamInfo.ActiveBackupPlayerType = null;// the banner and later commits must not name a backup no longer served
@@ -3352,7 +3363,7 @@ twitch-videoad.js text/javascript
                     backupCommitHasAds = false;
                 }
             }
-            if (backupM3u8) { streamInfo.MainHeldForAdsAt = 0; }
+            if (backupM3u8) { streamInfo.MainHeldForAdsAt = 0; streamInfo.MainHeldRetryType = ''; }
             if (heldServedType && backupM3u8 && backupPlayerType === heldServedType) {
                 streamInfo.BackupEncodingsM3U8Cache[heldServedType] = heldServedMaster;// the polls that follow fetch it on this session
             } else if (heldServedType) {
@@ -3701,6 +3712,8 @@ twitch-videoad.js text/javascript
                 streamInfo.HeldSessionRecheck = null;// read by the held-sessions line above
                 streamInfo.MainHeldForAdsAt = 0;
                 streamInfo.MainLiveOffset = null;
+                streamInfo.MainHeldRetryType = '';
+                streamInfo.MainHeldRetries = 0;
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.EarlyReleaseCarryOver = streamInfo.EarlyReleasedSources.has('main');
                 streamInfo.EarlyReleasedSources.clear();

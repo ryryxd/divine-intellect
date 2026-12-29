@@ -34,7 +34,9 @@ function world(clean, adSecs, tokenFails) {
     si.Urls['https://main.m3u8'] = { Resolution: '1920x1080', FrameRate: 60, Codecs: 'avc1.4D0028' };
     s.StreamInfosByUrl['https://main.m3u8'] = si;
     const poll = async (at) => { clock = at; const t = Date.now(); const text = await w.processM3U8('https://main.m3u8', list(1000 + at / 2, T0 + at * 1000, 10, 180).replace('START-DATE="' + new Date(T0 + at * 1000).toISOString(), 'START-DATE="' + new Date(T0).toISOString()), realFetch); return { ms: Date.now() - t, text }; };
-    return { s, si, tokens, logs, poll };
+    // Main opened on a pre-roll: numbered from 0, only ads so far, its first segment dated startSecs after T0.
+    const pollPreroll = async (at, startSecs) => { clock = at; return w.processM3U8('https://main.m3u8', list(0, T0 + startSecs * 1000, 2 + at / 2, 60).replace(/#EXT-X-TWITCH-LIVE.*\n/, ''), realFetch); };
+    return { s, si, tokens, logs, poll, pollPreroll };
 }
 (async () => {
     // First type clean: served at once, and at most one session opened that was not needed.
@@ -66,6 +68,18 @@ function world(clean, adSecs, tokenFails) {
     for (let at = 2; at <= 30; at += 2) { const r = await w.poll(at); assert.ok(r.text.includes(',live') && !r.text.includes('stitched-ad'), 'picture kept at ' + at + 's'); }
     assert.strictEqual(w.si.ActiveBackupPlayerType, 'embed', 'back to full quality');
     console.log('quality: back on 1080p during the break, ' + (w.tokens.length - before) + ' further token(s)');
+    // Pre-roll with a clean backup a few seconds late: its newest segment is older than main's first one, so it cannot be
+    // served yet. It used to be given up for the whole ad (black screen); now it plays once it fits, with no new token.
+    w = world(() => true, () => 30);
+    const shown = [];
+    let opened = 0;
+    for (let at = 0; at <= 12; at += 2) { shown.push((await w.pollPreroll(at, 22)).includes(',live')); if (!at) { opened = w.tokens.length; } }
+    assert.deepStrictEqual(shown, [false, false, true, true, true, true, true], 'late backup plays as soon as it fits');
+    assert.strictEqual(w.tokens.length, opened, 'no new token for it');
+    // One that stands still is dropped after 10 looks, and main is held as before.
+    w = world(() => true, () => 30);
+    for (let i = 0; i < 14; i++) { await w.pollPreroll(0, 22); }
+    assert.ok(w.si.MainHeldForAdsAt > 0 && w.si.MainHeldRetryType === '' && w.si.MainHeldRetries === 10 && w.tokens.length <= 2);
 
     // Player lookup: same answer from the cache, a swapped player seen at once, an unmounted one never returned.
     let visits = 0, now = 1e6;
