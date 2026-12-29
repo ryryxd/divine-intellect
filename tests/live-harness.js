@@ -1,6 +1,8 @@
 // Measures one version of the script on a real Twitch channel. Not shipped and not run by CI. On https://www.twitch.tv/robots.txt:
 //   (0, eval)(await (await fetch('https://raw.githubusercontent.com/ryryxd/divine-intellect/<commit>/tests/live-harness.js')).text());
-//   await live('<channel>', '<commit of the version to test>', { lag: 0, playerType: '' });
+//   await live('<channel>', '<commit of the version to test>', { lag: 0, playerType: '', mid: [25, 30], dirty: [60, 60] });
+// mid labels 30s of the live main stream as an ad 25s after it starts: a repeatable break mid-stream. dirty gives the first
+// backup sessions opened in that break ads of so many seconds.
 // Then poll liveResult(). lag drops that many of the newest segments from every backup playlist. A hidden page is paused by
 // the browser: keep calling it, and throw away runs where hidden > 0.
 window.live = async (channel, ref, opt = {}) => {
@@ -13,7 +15,7 @@ window.live = async (channel, ref, opt = {}) => {
     const html = await (await fetch('/' + channel)).text();
     const script = await (await fetch('https://raw.githubusercontent.com/ryryxd/divine-intellect/' + ref + '/twitch-adblock.js')).text();
     const id = 'live' + Math.random().toString(36).slice(2);
-    const inWorker = (id, lag) => {
+    const inWorker = (id, lag, mid, dirty) => {
         const bc = new BroadcastChannel(id), w = Math.random().toString(36).slice(2, 5), NL = String.fromCharCode(10), cl = console.log;
         console.log = function (...a) { try { bc.postMessage({ w, l: a.join(' ') }); } catch {} return cl.apply(this, a); };
         const digest = (t) => { let q = null, n = 0, ads = 0, first = null, last = null; const live = [];
@@ -27,12 +29,32 @@ window.live = async (channel, ref, opt = {}) => {
             const t = await r.text(), L = t.split(NL).filter((x) => !x.startsWith('#EXT-X-TWITCH-PREFETCH')), at = [];
             L.forEach((x, i) => { if (x.startsWith('#EXT-X-PROGRAM-DATE-TIME')) { at.push(i); } });
             return new Response(at.length < lag + 2 ? t : L.slice(0, at[at.length - lag]).join(NL) + NL); };
+        // Labels the segments dated from a0 to a1 as an ad, the way Twitch lists a break.
+        const label = (t, a0, a1) => { const L = t.split(NL), head = [], segs = []; let live = NaN, cur = [];
+            for (const x of L) { if (x.startsWith('#EXT-X-TWITCH-LIVE-SEQUENCE:')) { if (!Number.isFinite(live)) { live = +x.slice(28); } continue; }
+                if (!segs.length && !cur.length && !x.startsWith('#EXT-X-PROGRAM-DATE-TIME') && !x.startsWith('#EXT-X-DISCONTINUITY') && !x.startsWith('#EXTINF')) { head.push(x); continue; }
+                cur.push(x); if (x && !x.startsWith('#')) { segs.push(cur); cur = []; } }
+            if (cur.some((x) => x.startsWith('#EXT-X-TWITCH-PREFETCH'))) { cur = cur.filter((x) => x); }
+            let ads = 0, was = null; const out = [];
+            segs.forEach((g, i) => { const d = Date.parse((g.find((x) => x.startsWith('#EXT-X-PROGRAM-DATE-TIME:')) || '').slice(25)), ad = d >= a0 && d < a1; if (ad) { ads++; }
+                if (was !== null && ad !== was) { out.push('#EXT-X-DISCONTINUITY'); } if (!ad && was !== false && Number.isFinite(live)) { out.push('#EXT-X-TWITCH-LIVE-SEQUENCE:' + (live + i)); }
+                out.push(...(ad ? g.map((x) => x.startsWith('#EXTINF:') ? x.slice(0, x.indexOf(',')) + ',Amazon|1' : x.startsWith('#') ? x : x + (x.includes('?') ? '&' : '?') + 'ad=1') : g)); was = ad; });
+            if (!ads) { return t; }
+            const dr = '#EXT-X-DATERANGE:ID="stitched-ad-' + a0 + '",CLASS="twitch-stitched-ad",START-DATE="' + new Date(a0).toISOString() + '",DURATION=' + ((a1 - a0) / 1000).toFixed(3) + ',X-TV-TWITCH-AD-ROLL-TYPE="MIDROLL"';
+            return [...head.filter((x) => x), dr, ...(was ? [] : ['#EXT-X-DATERANGE:ID="source-' + a1 + '",CLASS="twitch-stream-source",START-DATE="' + new Date(a1).toISOString() + '",X-TV-TWITCH-STREAM-SOURCE="live"']), ...out, ...(was ? [] : cur)].join(NL) + NL; };
+        const edgeOf = (t) => { const m = t.match(/#EXT-X-PROGRAM-DATE-TIME:(\S+)/g); return m ? Date.parse(m[m.length - 1].slice(25)) : 0; };
+        const T1 = Date.now(), sessions = new Map(); let a0 = 0, a1 = 0;
+        const midMain = (t) => { if (!mid) { return t; } if (!a0 && Date.now() - T1 > mid[0] * 1000 && !t.includes('stitched')) { a0 = edgeOf(t); a1 = a0 + mid[1] * 1000; } return a0 ? label(t, a0, a1) : t; };
+        const dirtied = (f) => !dirty ? f : async (...a) => { const r = await f(...a), u = String(a[0]); if (r.status !== 200 || u.includes('usher') || !a0) { return r; }
+            const t = await r.text(); if (!t.includes('#EXTINF')) { return new Response(t); }
+            if (!sessions.has(u)) { const secs = dirty[sessions.size] || 0; sessions.set(u, [edgeOf(t) - 4000, edgeOf(t) - 4000 + secs * 1000]); }
+            const [b0, b1] = sessions.get(u); return new Response(b1 > b0 ? label(t, b0, b1) : t); };
         const real = processM3U8;
-        processM3U8 = async function (u, t, f) { const s = Date.now(), r = await real(u, t, late(f)); try { const i = StreamInfosByUrl[u];
+        processM3U8 = async function (u, t, f) { t = midMain(t); const s = Date.now(), r = await real(u, t, dirtied(late(f))); try { const i = StreamInfosByUrl[u];
             bc.postMessage({ w, ms: Date.now() - s, raw: digest(t), out: digest(r), b: i && i.ActiveBackupPlayerType, ad: !!(i && i.IsShowingAd), res: i && i.Urls[u] && i.Urls[u].Resolution }); } catch {} return r; };
     };
     const hook = '                    hookWorkerFetch();' + NL;
-    const code = script.slice(script.indexOf(NL) + 1).replace(hook, () => '(' + inWorker.toString().replace(/[\\`$]/g, '\\$&') + ')(\'' + id + '\',' + (opt.lag || 0) + ');' + NL + hook);
+    const code = script.slice(script.indexOf(NL) + 1).replace(hook, () => '(' + inWorker.toString().replace(/[\\`$]/g, '\\$&') + ')(\'' + id + '\',' + [opt.lag || 0, opt.mid || null, opt.dirty || null].map((x) => JSON.stringify(x)).join() + ');' + NL + hook);
     if (opt.playerType) { localStorage.setItem('twitchAdSolutions_playerType', opt.playerType); } else { localStorage.removeItem('twitchAdSolutions_playerType'); }
     history.replaceState(null, '', '/' + channel);
     window.__liveBc = new BroadcastChannel(id);
