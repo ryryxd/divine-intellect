@@ -10,3 +10,4 @@ jobs:
       - run: node tests/safety.js
       - run: node tests/numbering.js
       - run: node tests/search.js
+      - run: node tests/report.js

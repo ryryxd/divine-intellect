@@ -38,7 +38,7 @@ twitch-videoad.js text/javascript
     }
     'use strict';
     const ourTwitchAdSolutionsVersion = 230;// Used to prevent conflicts with outdated versions of the scripts
-    console.log('[AD DEBUG] divine-intellect 1.3.1, base v' + ourTwitchAdSolutionsVersion + ' loading');
+    console.log('[AD DEBUG] divine-intellect 1.4.0, base v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -637,6 +637,8 @@ twitch-videoad.js text/javascript
                 this.addEventListener('message', (e) => {
                     if (e.data.key == 'UpdateAdBlockBanner') {
                         playerBufferState.lastWorkerPollAt = Date.now();
+                        playerBufferState.reportBackup = e.data.activeBackupPlayerType;
+                        playerBufferState.reportMidroll = e.data.isMidroll;
                         updateAdblockBanner(e.data);
                         // Every backup type had ads this break, so the worker holds one (AllBackupsAdLadenAt). The stall reloads below read this: a reload opens a fresh session with its own ad.
                         playerBufferState.allBackupsAdLaden = !!(e.data.hasAds && e.data.allBackupsAdLaden);
@@ -4079,7 +4081,9 @@ twitch-videoad.js text/javascript
         allBackupsAdLaden: false,// worker is holding an ad-laden backup: every type had ads this break
         loggedAdLadenStallSkip: false,
         inAdBreak: false,
-        vaftEverUnmuted: false
+        vaftEverUnmuted: false,
+        reportBackup: null,// for the problem report only: what the worker last said it was serving. Checked against a list before use
+        reportMidroll: false
     };
     // play() hands back a promise whose rejection tells apart the browser refusing the call
     // (NotAllowedError — autoplay policy on a backgrounded tab) from a play() that went through
@@ -5434,6 +5438,183 @@ twitch-videoad.js text/javascript
             }
         }
     }
+    // Problem report (1.4.0): a small button beside the player's settings gear that copies a short text about the last few
+    // minutes, for the viewer to paste to whoever maintains this script. Rules that keep it safe, checked by tests/report.js:
+    // - Nothing is sent, stored, logged or put on `window`. The notes live in this closure and are gone on a page reload.
+    // - The text is an allowlist, not a filtered log: fixed words from the lists below, rounded numbers, and a channel name that
+    //   can only hold letters, digits and _. No address, token, cookie, header, user name or raw log line is ever read for it.
+    //   Other scripts on the page can forge worker messages, so even the backup type is only used if it is on the list.
+    // - Only a real click copies (isTrusted), so a page script cannot use the button to fill the clipboard.
+    // - It only looks: it never touches the player, and an error in it stops here.
+    const ReportVersion = '1.4.0';
+    const ReportBackupTypes = ['site-PS4', 'site', 'embed', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'autoplay'];
+    // Pages whose address looks like a channel's.
+    const ReportNotChannels = ['directory', 'settings', 'inventory', 'wallet', 'subscriptions', 'friends', 'search', 'downloads', 'turbo', 'prime', 'drops', 'jobs', 'p', 'store', 'videos', 'following', 'login', 'signup', 'payments', 'messages', 'notifications', 'bits', 'redeem', 'logout'];
+    const ReportEvents = {
+        preroll: 'ad break started (pre-roll)', midroll: 'ad break started (mid-stream)', adEnd: 'ad break ended after # s',
+        backup: 'ad-free copy in use: ', noBackup: 'no ad-free copy in use', allAds: 'every copy had ads', stripping: 'cutting ads out of the stream',
+        frozen: 'playback stopped', moving: 'playback moving again after # s', stillPicture: 'picture frozen while sound kept playing', pictureBack: 'picture moving again after # s',
+        reload: 'script reloaded the player', nudge: 'script paused and resumed the player', crash: 'video worker error',
+        height: 'picture is now #p', paused: 'paused', resumed: 'unpaused', hidden: 'tab in background', shown: 'tab in front'
+    };
+    const reportState = { events: [], channel: null, last: null, stuckAt: 0, stuckNoted: false, stillAt: 0, stillNoted: false, adAt: 0, button: null };
+    function reportChannelName(pathname) {
+        const m = /^\/([a-z0-9_]{1,25})\/?$/i.exec(String(pathname));
+        return m && !ReportNotChannels.includes(m[1].toLowerCase()) ? m[1].toLowerCase() : null;
+    }
+    function reportNumber(n) {
+        return typeof n === 'number' && Number.isFinite(n) ? String(Math.min(99999, Math.max(0, Math.round(n)))) : '?';
+    }
+    // value: a number for texts with #, or a backup type.
+    function noteForReport(code, value) {
+        if (!Object.prototype.hasOwnProperty.call(ReportEvents, code)) { return; }
+        reportState.events.push({ at: Date.now(), code: code, value: value });
+        if (reportState.events.length > 60) { reportState.events.shift(); }
+    }
+    // Once a second: compares what the script and the video are doing with a second ago and notes the changes.
+    function watchForReport() {
+        const channel = reportChannelName(document.location.pathname);
+        const now = Date.now();
+        if (channel !== reportState.channel) {
+            // Only ever about the channel on screen: the notes on the previous one go.
+            reportState.channel = channel;
+            reportState.events.length = 0;
+            reportState.last = null;
+            reportState.stuckAt = reportState.stillAt = 0;
+            reportState.stuckNoted = reportState.stillNoted = false;
+        }
+        placeReportButton(channel !== null);
+        if (channel === null) { return; }
+        const video = getPlayerVideoElement();
+        const quality = video && video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
+        const is = {
+            at: now, video: video, time: video ? video.currentTime : -1, paused: !!(video && video.paused), ended: !!(video && video.ended),
+            frames: quality ? quality.totalVideoFrames : -1, height: video ? video.videoHeight : 0, hidden: isDocumentHidden(),
+            ad: !!playerBufferState.inAdBreak, midroll: !!playerBufferState.reportMidroll, allAds: !!playerBufferState.allBackupsAdLaden, stripping: !!isActivelyStrippingAds,
+            backup: ReportBackupTypes.includes(playerBufferState.reportBackup) ? playerBufferState.reportBackup : null,
+            reloadAt: playerBufferState.lastReloadAt, fixAt: playerBufferState.lastFixTime, crashAt: (playerBufferState.ivsCrashTimes || []).slice(-1)[0] || 0
+        };
+        const was = reportState.last || { at: now, video: video, time: -1, paused: is.paused, frames: -1, height: 0, hidden: is.hidden, ad: false, allAds: false, stripping: false, backup: null, reloadAt: is.reloadAt, fixAt: is.fixAt, crashAt: is.crashAt };
+        reportState.last = is;
+        if (is.hidden !== was.hidden) { noteForReport(is.hidden ? 'hidden' : 'shown'); }
+        if (is.ad && !was.ad) { reportState.adAt = now; noteForReport(is.midroll ? 'midroll' : 'preroll'); }
+        if (is.ad && is.backup !== was.backup) { noteForReport(is.backup ? 'backup' : 'noBackup', is.backup); }
+        if (is.allAds && !was.allAds) { noteForReport('allAds'); }
+        if (is.stripping && !was.stripping) { noteForReport('stripping'); }
+        if (!is.ad && was.ad) { noteForReport('adEnd', (now - reportState.adAt) / 1000); }
+        if (is.reloadAt !== was.reloadAt) { noteForReport('reload'); }
+        if (is.fixAt !== was.fixAt && is.reloadAt === was.reloadAt) { noteForReport('nudge'); }
+        if (is.crashAt !== was.crashAt) { noteForReport('crash'); }
+        if (is.height && is.height !== was.height) { noteForReport('height', is.height); }
+        if (is.paused !== was.paused) { noteForReport(is.paused ? 'paused' : 'resumed'); }
+        // The computer slept or the browser held the timer back: nothing can be said about the time in between.
+        const gap = now - was.at > 5000;
+        const playing = !!video && !is.paused && !is.ended;
+        const moved = is.video === was.video && was.time >= 0 && Math.abs(is.time - was.time) > 0.05;
+        if (!playing || gap) {
+            reportState.stuckAt = 0;
+            reportState.stuckNoted = false;
+        } else if (moved) {
+            if (reportState.stuckNoted) { noteForReport('moving', (now - reportState.stuckAt) / 1000); }
+            reportState.stuckAt = 0;
+            reportState.stuckNoted = false;
+        } else {
+            if (!reportState.stuckAt) { reportState.stuckAt = was.at; }
+            if (!reportState.stuckNoted && now - reportState.stuckAt >= 2500) { reportState.stuckNoted = true; noteForReport('frozen'); }
+        }
+        // Browsers stop decoding the picture of a hidden tab, and an audio-only stream has none.
+        const comparable = playing && !gap && moved && !is.hidden && !was.hidden && is.height > 0 && was.frames >= 0;
+        if (comparable && is.frames === was.frames) {
+            if (!reportState.stillAt) { reportState.stillAt = was.at; }
+            if (!reportState.stillNoted && now - reportState.stillAt >= 2500) { reportState.stillNoted = true; noteForReport('stillPicture'); }
+        } else if (comparable || !playing || gap || is.hidden) {
+            if (comparable && reportState.stillNoted) { noteForReport('pictureBack', (now - reportState.stillAt) / 1000); }
+            reportState.stillAt = 0;
+            reportState.stillNoted = false;
+        }
+    }
+    function buildReport() {
+        const now = Date.now(), video = getPlayerVideoElement(), is = reportState.last || {};
+        const ago = (at) => { const s = Math.max(0, Math.round((now - at) / 1000)); return '-' + Math.floor(s / 60) + 'm' + String(s % 60).padStart(2, '0') + 's'; };
+        const browser = /(Firefox|Edg|OPR|Chrome)\/(\d{1,4})/.exec(navigator.userAgent) || ['', 'other', ''];
+        let ahead = NaN;
+        try {
+            for (let i = 0; i < video.buffered.length; i++) {
+                if (video.currentTime >= video.buffered.start(i) - 0.1 && video.currentTime <= video.buffered.end(i)) { ahead = video.buffered.end(i) - video.currentTime; }
+            }
+        } catch {}
+        let dropped = NaN;
+        try { dropped = video.getVideoPlaybackQuality().droppedVideoFrames; } catch {}
+        const state = !video ? 'no video' : video.ended ? 'ended' : video.paused ? 'paused'
+            : reportState.stuckAt && now - reportState.stuckAt >= 2500 ? 'stopped for ' + reportNumber((now - reportState.stuckAt) / 1000) + ' s'
+            : reportState.stillNoted ? 'picture frozen for ' + reportNumber((now - reportState.stillAt) / 1000) + ' s' : 'playing';
+        const lines = [
+            'Twitch adblock report',
+            'version: ' + ReportVersion + ', browser: ' + browser[1] + ' ' + browser[2],
+            'time: ' + new Date(now).toISOString().slice(0, 19) + ' UTC, page open ' + reportNumber(performance.now() / 60000) + ' min',
+            'channel: ' + (reportChannelName(document.location.pathname) || 'unknown') + (playerBufferState.isLive ? ' (live)' : ' (not live)'),
+            'now: ' + state + ', ' + reportNumber(video ? video.videoHeight : NaN) + 'p, ' + reportNumber(ahead) + ' s loaded ahead, ready ' + reportNumber(video ? video.readyState : NaN) + ', ' + reportNumber(dropped) + ' frames dropped',
+            'ads: ' + (is.ad ? 'in an ad break, ' + (is.backup ? 'ad-free copy ' + is.backup : 'no ad-free copy') : 'none now') + ', last playlist ' + (playerBufferState.lastWorkerPollAt ? reportNumber((now - playerBufferState.lastWorkerPollAt) / 1000) + ' s ago' : 'never'),
+            'recent:'
+        ];
+        for (const e of reportState.events) {
+            const text = ReportEvents[e.code].replace('#', reportNumber(e.value));
+            lines.push(ago(e.at) + ' ' + text + (e.code === 'backup' && ReportBackupTypes.includes(e.value) ? e.value : ''));
+        }
+        if (!reportState.events.length) { lines.push('nothing noted'); }
+        return lines.join('\n');
+    }
+    // Inside Twitch's own control bar, so it hides together with the other controls. If Twitch renames the gear, there is no button.
+    function placeReportButton(wanted) {
+        const placed = reportState.button;
+        if (placed && placed.isConnected) {
+            if (!wanted) { placed.remove(); }
+            return;
+        }
+        if (!wanted) { return; }
+        const gear = document.querySelector('.video-player [data-a-target="player-settings-button"]');
+        const group = gear && gear.closest('.player-controls__right-control-group');
+        if (!group) { return; }
+        let before = gear;
+        while (before.parentElement !== group) { before = before.parentElement; }
+        if (!placed) { reportState.button = createReportButton(); }
+        group.insertBefore(reportState.button, before);
+    }
+    function createReportButton() {
+        const box = document.createElement('div');
+        box.style.cssText = 'position:relative;display:inline-flex;';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.title = 'Copy problem report';
+        button.setAttribute('aria-label', 'Copy problem report');
+        button.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;padding:0;border:0;border-radius:50%;background:transparent;color:#fff;cursor:pointer;';
+        const icon = document.createElement('span');// drawn with a border and a character: an SVG would need markup or another address in here
+        icon.textContent = '!';
+        icon.setAttribute('aria-hidden', 'true');
+        icon.style.cssText = 'box-sizing:border-box;width:18px;height:18px;border:2px solid currentColor;border-radius:4px;font:700 12px/14px sans-serif;text-align:center;';
+        button.appendChild(icon);
+        const note = document.createElement('div');
+        note.setAttribute('role', 'status');
+        note.style.cssText = 'display:none;position:absolute;bottom:38px;left:50%;transform:translateX(-50%);padding:3px 8px;border-radius:4px;background:#fff;color:#0e0e10;font-size:13px;font-weight:600;white-space:nowrap;pointer-events:none;';
+        box.append(button, note);
+        button.addEventListener('mouseenter', () => { button.style.background = 'rgba(255,255,255,0.2)'; });
+        button.addEventListener('mouseleave', () => { button.style.background = 'transparent'; });
+        button.addEventListener('dblclick', (e) => { e.stopPropagation(); });// a double click on the player means fullscreen
+        let hideNote = 0;
+        button.addEventListener('click', async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (!e.isTrusted) { return; }
+            button.blur();// the player's own keys (space, f, m) keep working
+            let text = 'Copied';
+            try { await navigator.clipboard.writeText(buildReport()); } catch { text = 'Could not copy'; }
+            note.textContent = text;
+            note.style.display = 'block';
+            clearTimeout(hideNote);
+            hideNote = setTimeout(() => { note.style.display = 'none'; }, 2000);
+        });
+        return box;
+    }
     // Traverse React's fiber tree to find Twitch's player and player state instances
     function getPlayerAndState() {
         function findReactNode(root, constraint) {
@@ -6436,6 +6617,9 @@ twitch-videoad.js text/javascript
     }, 'open');
     if (PlayerBufferingFix) {
         monitorPlayerBuffering();
+    }
+    if (!_isNested) {
+        setInterval(() => { try { watchForReport(); } catch {} }, 1000);
     }
     if (document.readyState === "complete" || document.readyState === "interactive") {
         onContentLoaded();
