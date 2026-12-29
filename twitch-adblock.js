@@ -38,7 +38,7 @@ twitch-videoad.js text/javascript
     }
     'use strict';
     const ourTwitchAdSolutionsVersion = 230;// Used to prevent conflicts with outdated versions of the scripts
-    console.log('[AD DEBUG] divine-intellect 1.3.0, base v' + ourTwitchAdSolutionsVersion + ' loading');
+    console.log('[AD DEBUG] divine-intellect 1.3.1, base v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -213,6 +213,7 @@ twitch-videoad.js text/javascript
             AllBackupsAdLadenAt: 0,
             MainHeldRetryType: '',// a clean backup that did not fit main's numbers yet, looked at again on the next polls
             MainHeldRetries: 0,
+            FreshCleanType: '',// this break: a full-quality type whose session got the ad and whose next session was clean
             MainLiveOffset: null,// this break: Twitch's live number minus main's own segment number (alignBackupNumbering)
             MainHeldForAdsAt: 0,// main held through the ad because the backup on offer is a separate session numbered far behind it
             HeldSessionRecheck: null,// the hold's recheck of this break's ad-laden sessions: { sessions: Map<type, session>, counts for the end-of-break line }
@@ -2463,6 +2464,7 @@ twitch-videoad.js text/javascript
                 streamInfo.MainLiveOffset = null;
                 streamInfo.MainHeldRetryType = '';
                 streamInfo.MainHeldRetries = 0;
+                streamInfo.FreshCleanType = '';
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.EarlyReleasedSources.clear();
                 streamInfo.EarlyReleaseCarryOver = false;
@@ -2857,6 +2859,16 @@ twitch-videoad.js text/javascript
                         streamInfo.LoggedContamReorderThisBreak = true;
                         console.log('[AD DEBUG] Contamination-aware reorder — trying [' + clean.join(', ') + '] before known-contaminated [' + contam.join(', ') + ']');
                     }
+                }
+            }
+            // Mid-stream, Twitch gives every session the break about 6s after it is opened, and a new session is clean again
+            // (1.3.1; lvndmark 2026-12-29, 66s: moving on each time went through all 8 types and ended on 360p). Once a second
+            // session of a type was clean, that type stays first: the search reopens it when its ad comes, at full quality.
+            if (!holdingLastResort && streamInfo.FreshCleanType && streamInfo.FreshCleanType === streamInfo.LastCommittedBackupPlayerType) {
+                const freshIndex = playerTypesToTry.indexOf(streamInfo.FreshCleanType);
+                if (freshIndex > 0) {
+                    playerTypesToTry.splice(freshIndex, 1);
+                    playerTypesToTry.unshift(streamInfo.FreshCleanType);
                 }
             }
             // Minimal requests after a reload: committed type first unless known ad-laden; was a stale fixed index.
@@ -3408,6 +3420,9 @@ twitch-videoad.js text/javascript
                 textStr = backupM3u8;
                 streamInfo.LastCommittedBackupPlayerType = backupPlayerType;
                 noteBackupCommit(streamInfo, backupPlayerType, backupCommitReason, backupCommitHasAds, backupCommitFresh);
+                if (backupCommitFresh && !backupCommitHasAds && backupPlayerType !== 'autoplay' && streamInfo.LoggedBackupAdsByType && streamInfo.LoggedBackupAdsByType.has(backupPlayerType)) {
+                    streamInfo.FreshCleanType = backupPlayerType;
+                }
                 if (streamInfo.ActiveBackupPlayerType != backupPlayerType) {
                     streamInfo.ActiveBackupPlayerType = backupPlayerType;
                     const sourceQualityTypes = ['embed', 'site', 'popout', 'channel_home_live', 'dashboard'];
@@ -3721,6 +3736,7 @@ twitch-videoad.js text/javascript
                 streamInfo.MainLiveOffset = null;
                 streamInfo.MainHeldRetryType = '';
                 streamInfo.MainHeldRetries = 0;
+                streamInfo.FreshCleanType = '';
                 streamInfo.LoggedEarlyReloadSkipThisBreak = false;
                 streamInfo.EarlyReleaseCarryOver = streamInfo.EarlyReleasedSources.has('main');
                 streamInfo.EarlyReleasedSources.clear();

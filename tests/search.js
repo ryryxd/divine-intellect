@@ -36,7 +36,7 @@ function world(clean, adSecs, tokenFails) {
     const poll = async (at) => { clock = at; const t = Date.now(); const text = await w.processM3U8('https://main.m3u8', list(1000 + at / 2, T0 + at * 1000, 10, 180).replace('START-DATE="' + new Date(T0 + at * 1000).toISOString(), 'START-DATE="' + new Date(T0).toISOString()), realFetch); return { ms: Date.now() - t, text }; };
     // Main opened on a pre-roll: numbered from 0, only ads so far, its first segment dated startSecs after T0.
     const pollPreroll = async (at, startSecs) => { clock = at; return w.processM3U8('https://main.m3u8', list(0, T0 + startSecs * 1000, 2 + at / 2, 60).replace(/#EXT-X-TWITCH-LIVE.*\n/, ''), realFetch); };
-    return { s, si, tokens, logs, poll, pollPreroll };
+    return { s, si, tokens, logs, poll, pollPreroll, at: () => clock };
 }
 (async () => {
     // First type clean: served at once, and at most one session opened that was not needed.
@@ -82,6 +82,15 @@ function world(clean, adSecs, tokenFails) {
     w = world(() => true, () => 30);
     for (let i = 0; i < 14; i++) { await w.pollPreroll(0, 34); }
     assert.ok(w.si.MainHeldForAdsAt > 0 && w.si.MainHeldRetryType === '' && w.si.MainHeldRetries === 10 && w.tokens.length <= 2);
+
+    // Mid-stream every session gets the break 6s after it is opened, and a new one is clean again (lvndmark, 2026-12-29).
+    // The search stays on the type that proved clean twice, instead of going through all of them down to 360p.
+    const openedAt = {};
+    w = world((t, at) => at - openedAt[t] < 6, () => 60, (t) => { openedAt[t] = w.at(); return false; });
+    const servedTypes = new Set();
+    for (let at = 0; at <= 90; at += 2) { const r = await w.poll(at); assert.ok(r.text.includes(',live'), 'picture at ' + at + 's'); servedTypes.add(w.si.ActiveBackupPlayerType); }
+    assert.ok(servedTypes.size <= 2 && !servedTypes.has('autoplay'), 'served ' + [...servedTypes]);
+    console.log('mid-stream: 90s break served from ' + [...servedTypes] + ', ' + w.tokens.length + ' tokens');
 
     // Player lookup: same answer from the cache, a swapped player seen at once, an unmounted one never returned.
     let visits = 0, now = 1e6;

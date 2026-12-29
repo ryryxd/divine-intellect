@@ -2,7 +2,8 @@
 //   (0, eval)(await (await fetch('https://raw.githubusercontent.com/ryryxd/divine-intellect/<commit>/tests/live-harness.js')).text());
 //   await live('<channel>', '<commit of the version to test>', { lag: 0, playerType: '', mid: [25, 30], dirty: [60, 60] });
 // mid labels 30s of the live main stream as an ad 25s after it starts: a repeatable break mid-stream. dirty gives the first
-// backup sessions opened in that break ads of so many seconds.
+// backup sessions opened in that break ads of so many seconds; dirty: 6 gives every one the break 6s after it is opened, as
+// Twitch does mid-stream.
 // Then poll liveResult(). lag drops that many of the newest segments from every backup playlist. A hidden page is paused by
 // the browser: keep calling it, and throw away runs where hidden > 0.
 window.live = async (channel, ref, opt = {}) => {
@@ -47,7 +48,7 @@ window.live = async (channel, ref, opt = {}) => {
         const midMain = (t) => { if (!mid) { return t; } if (!a0 && Date.now() - T1 > mid[0] * 1000 && !t.includes('stitched')) { a0 = edgeOf(t); a1 = a0 + mid[1] * 1000; } return a0 ? label(t, a0, a1) : t; };
         const dirtied = (f) => !dirty ? f : async (...a) => { const r = await f(...a), u = String(a[0]); if (r.status !== 200 || u.includes('usher') || !a0) { return r; }
             const t = await r.text(); if (!t.includes('#EXTINF')) { return new Response(t); }
-            if (!sessions.has(u)) { const secs = dirty[sessions.size] || 0; sessions.set(u, [edgeOf(t) - 4000, edgeOf(t) - 4000 + secs * 1000]); }
+            if (!sessions.has(u)) { const secs = dirty[sessions.size] || 0, from = edgeOf(t) + (dirty > 0 ? dirty * 1000 : -4000); sessions.set(u, [from, from + (dirty > 0 ? 60 : secs) * 1000]); }
             const [b0, b1] = sessions.get(u); return new Response(b1 > b0 ? label(t, b0, b1) : t); };
         const real = processM3U8;
         processM3U8 = async function (u, t, f) { t = midMain(t); const s = Date.now(), r = await real(u, t, dirtied(late(f))); try { const i = StreamInfosByUrl[u];
