@@ -36,7 +36,12 @@ function world(clean, adSecs, tokenFails) {
     const poll = async (at) => { clock = at; const t = Date.now(); const text = await w.processM3U8('https://main.m3u8', list(1000 + at / 2, T0 + at * 1000, 10, 180).replace('START-DATE="' + new Date(T0 + at * 1000).toISOString(), 'START-DATE="' + new Date(T0).toISOString()), realFetch); return { ms: Date.now() - t, text }; };
     // Main opened on a pre-roll: numbered from 0, only ads so far, its first segment dated startSecs after T0.
     const pollPreroll = async (at, startSecs) => { clock = at; return w.processM3U8('https://main.m3u8', list(0, T0 + startSecs * 1000, 2 + at / 2, 60).replace(/#EXT-X-TWITCH-LIVE.*\n/, ''), realFetch); };
-    return { s, si, tokens, logs, poll, pollPreroll, at: () => clock };
+    // Mid-stream with main's numbers 'drift' ahead of the live numbers, as after an earlier break: the last 'ads' of 10 segments are ads.
+    const pollDrifted = async (at, drift, ads) => { clock = at; const first = 1000 + at / 2; let k = 0;
+        const text = list(first, T0 + at * 1000, 10).replace('SEQUENCE:' + first, 'SEQUENCE:' + (first + drift)).replace(/,live/g, () => ++k > 10 - ads ? ',Amazon|1' : ',live')
+            .replace('#EXT-X-PROGRAM', '#EXT-X-DATERANGE:ID="stitched-ad-1",CLASS="twitch-stitched-ad",START-DATE="' + new Date(T0 + 18000).toISOString() + '",DURATION=60\n#EXT-X-PROGRAM');
+        return w.processM3U8('https://main.m3u8', text, realFetch); };
+    return { s, si, tokens, logs, poll, pollPreroll, pollDrifted, at: () => clock };
 }
 (async () => {
     // First type clean: served at once, and at most one session opened that was not needed.
@@ -91,6 +96,17 @@ function world(clean, adSecs, tokenFails) {
     for (let at = 0; at <= 90; at += 2) { const r = await w.poll(at); assert.ok(r.text.includes(',live'), 'picture at ' + at + 's'); servedTypes.add(w.si.ActiveBackupPlayerType); }
     assert.ok(servedTypes.size <= 2 && !servedTypes.has('autoplay'), 'served ' + [...servedTypes]);
     console.log('mid-stream: 90s break served from ' + [...servedTypes] + ', ' + w.tokens.length + ' tokens');
+
+    // The second break of a page: main's numbers have moved ahead of the live ones the backups use. The backup must go on in
+    // main's numbers, or the player waits for numbers it has played (omnivorex, 2026-12-29: 11s). Behind, ahead and equal.
+    for (const drift of [6, 1, -3, 0]) {
+        w = world(() => true, () => 30);
+        for (let at = 0; at <= 16; at += 2) {
+            const got = await w.pollDrifted(at, drift, 1 + at / 2);
+            assert.strictEqual(+got.match(/MEDIA-SEQUENCE:(\d+)/)[1], 1000 + at / 2 + drift, 'number at ' + at + 's with drift ' + drift);
+            assert.ok(got.includes(',live') && !got.includes('Amazon'));
+        }
+    }
 
     // Player lookup: same answer from the cache, a swapped player seen at once, an unmounted one never returned.
     let visits = 0, now = 1e6;

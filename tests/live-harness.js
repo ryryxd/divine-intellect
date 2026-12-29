@@ -3,7 +3,7 @@
 //   await live('<channel>', '<commit of the version to test>', { lag: 0, playerType: '', mid: [25, 30], dirty: [60, 60] });
 // mid labels 30s of the live main stream as an ad 25s after it starts: a repeatable break mid-stream. dirty gives the first
 // backup sessions opened in that break ads of so many seconds; dirty: 6 gives every one the break 6s after it is opened, as
-// Twitch does mid-stream.
+// Twitch does mid-stream. drift moves main's segment numbers ahead by that many, as earlier breaks on the page do.
 // Then poll liveResult(). lag drops that many of the newest segments from every backup playlist. A hidden page is paused by
 // the browser: keep calling it, and throw away runs where hidden > 0.
 window.live = async (channel, ref, opt = {}) => {
@@ -16,7 +16,7 @@ window.live = async (channel, ref, opt = {}) => {
     const html = await (await fetch('/' + channel)).text();
     const script = await (await fetch('https://raw.githubusercontent.com/ryryxd/divine-intellect/' + ref + '/twitch-adblock.js')).text();
     const id = 'live' + Math.random().toString(36).slice(2);
-    const inWorker = (id, lag, mid, dirty) => {
+    const inWorker = (id, lag, mid, dirty, drift) => {
         const bc = new BroadcastChannel(id), w = Math.random().toString(36).slice(2, 5), NL = String.fromCharCode(10), cl = console.log;
         console.log = function (...a) { try { bc.postMessage({ w, l: a.join(' ') }); } catch {} return cl.apply(this, a); };
         const digest = (t) => { let q = null, n = 0, ads = 0, first = null, last = null; const live = [];
@@ -51,11 +51,11 @@ window.live = async (channel, ref, opt = {}) => {
             if (!sessions.has(u)) { const secs = dirty[sessions.size] || 0, from = edgeOf(t) + (dirty > 0 ? dirty * 1000 : -4000); sessions.set(u, [from, from + (dirty > 0 ? 60 : secs) * 1000]); }
             const [b0, b1] = sessions.get(u); return new Response(b1 > b0 ? label(t, b0, b1) : t); };
         const real = processM3U8;
-        processM3U8 = async function (u, t, f) { t = midMain(t); const s = Date.now(), r = await real(u, t, dirtied(late(f))); try { const i = StreamInfosByUrl[u];
+        processM3U8 = async function (u, t, f) { if (drift) { t = t.replace(/(#EXT-X-MEDIA-SEQUENCE:)(\d+)/, (x, a, n) => a + (+n + drift)); } t = midMain(t); const s = Date.now(), r = await real(u, t, dirtied(late(f))); try { const i = StreamInfosByUrl[u];
             bc.postMessage({ w, ms: Date.now() - s, raw: digest(t), out: digest(r), b: i && i.ActiveBackupPlayerType, ad: !!(i && i.IsShowingAd), res: i && i.Urls[u] && i.Urls[u].Resolution }); } catch {} return r; };
     };
     const hook = '                    hookWorkerFetch();' + NL;
-    const code = script.slice(script.indexOf(NL) + 1).replace(hook, () => '(' + inWorker.toString().replace(/[\\`$]/g, '\\$&') + ')(\'' + id + '\',' + [opt.lag || 0, opt.mid || null, opt.dirty || null].map((x) => JSON.stringify(x)).join() + ');' + NL + hook);
+    const code = script.slice(script.indexOf(NL) + 1).replace(hook, () => '(' + inWorker.toString().replace(/[\\`$]/g, '\\$&') + ')(\'' + id + '\',' + [opt.lag || 0, opt.mid || null, opt.dirty || null, opt.drift || 0].map((x) => JSON.stringify(x)).join() + ');' + NL + hook);
     if (opt.playerType) { localStorage.setItem('twitchAdSolutions_playerType', opt.playerType); } else { localStorage.removeItem('twitchAdSolutions_playerType'); }
     history.replaceState(null, '', '/' + channel);
     window.__liveBc = new BroadcastChannel(id);

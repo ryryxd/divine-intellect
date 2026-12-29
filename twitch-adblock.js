@@ -38,7 +38,7 @@ twitch-videoad.js text/javascript
     }
     'use strict';
     const ourTwitchAdSolutionsVersion = 230;// Used to prevent conflicts with outdated versions of the scripts
-    console.log('[AD DEBUG] divine-intellect 1.4.1, base v' + ourTwitchAdSolutionsVersion + ' loading');
+    console.log('[AD DEBUG] divine-intellect 1.4.2, base v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -3359,9 +3359,15 @@ twitch-videoad.js text/javascript
                 const backupEndNow = backupSeqNow + (backupM3u8.match(/^#EXTINF:/gm) || []).length;
                 const numberedAhead = !numberedBehind && !edgeBehind && Number.isFinite(mainEndNow) && Number.isFinite(backupEndNow) && backupEndNow > mainEndNow + 10;
                 // An ad-free backup is renumbered into main's numbers and served, instead of being refused.
-                const aligned = (numberedBehind || numberedAhead) && !backupCommitHasAds && edgeBehindMs <= 20000 ? alignBackupNumbering(streamInfo, textStr, backupM3u8) : null;
+                // And one that is only a few numbers off (1.4.2). Ads use more segments than the live video they cover (30.2s is 16, not
+                // 15), so each break leaves main's numbers further ahead of Twitch's live numbers, which the backups use: on
+                // 2026-12-29 (omnivorex, Firefox) the break after a 189s one began with 11s of waiting for numbers already played.
+                // Judged by main's own live segments only, never by time stamps, and served as it is when it cannot be aligned.
+                const mainKnown = streamInfo.MainLiveOffset !== null || readSegmentNumbers(textStr).some((x) => x.live !== null);
+                const numbersDrifted = !numberedBehind && !edgeBehind && !numberedAhead && mainKnown;
+                const aligned = (numberedBehind || numberedAhead || numbersDrifted) && !backupCommitHasAds && edgeBehindMs <= 20000 ? alignBackupNumbering(streamInfo, textStr, backupM3u8) : null;
                 if (aligned) {
-                    if (!streamInfo.BreakCommitNotes.has('aligned')) {
+                    if (aligned !== backupM3u8 && !streamInfo.BreakCommitNotes.has('aligned')) {
                         streamInfo.BreakCommitNotes.add('aligned');
                         console.log('[AD DEBUG] Renumbered the ' + backupPlayerType + ' backup to follow main: its newest segment #' + backupEndNow + ' against main\'s #' + mainEndNow + ', now starting at ' + (aligned.match(/#EXT-X-MEDIA-SEQUENCE:(\d+)/) || [])[1] + ' with ' + (aligned.match(/^#EXTINF:/gm) || []).length + ' segment(s)');
                     }
@@ -5453,7 +5459,7 @@ twitch-videoad.js text/javascript
     //   Other scripts on the page can forge worker messages, so even the backup type is only used if it is on the list.
     // - Only a real click copies (isTrusted), so a page script cannot use the button to fill the clipboard.
     // - It only looks: it never touches the player, and an error in it stops here.
-    const ReportVersion = '1.4.1';
+    const ReportVersion = '1.4.2';
     const ReportBackupTypes = ['site-PS4', 'site', 'embed', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'autoplay'];
     // Pages whose address looks like a channel's.
     const ReportNotChannels = ['directory', 'settings', 'inventory', 'wallet', 'subscriptions', 'friends', 'search', 'downloads', 'turbo', 'prime', 'drops', 'jobs', 'p', 'store', 'videos', 'following', 'login', 'signup', 'payments', 'messages', 'notifications', 'bits', 'redeem', 'logout'];
