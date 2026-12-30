@@ -38,7 +38,7 @@ twitch-videoad.js text/javascript
     }
     'use strict';
     const ourTwitchAdSolutionsVersion = 230;// Used to prevent conflicts with outdated versions of the scripts
-    console.log('[AD DEBUG] divine-intellect 1.4.2, base v' + ourTwitchAdSolutionsVersion + ' loading');
+    console.log('[AD DEBUG] divine-intellect 1.4.3, base v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -214,6 +214,7 @@ twitch-videoad.js text/javascript
             MainHeldRetryType: '',// a clean backup that did not fit main's numbers yet, looked at again on the next polls
             MainHeldRetries: 0,
             FreshCleanType: '',// this break: a full-quality type whose session got the ad and whose next session was clean
+            MainNumberShift: 0,// this session: taken off every segment number of main, so main goes on where a backup left off (mainNumberCorrection)
             MainLiveOffset: null,// this break: Twitch's live number minus main's own segment number (alignBackupNumbering)
             MainHeldForAdsAt: 0,// main held through the ad because the backup on offer is a separate session numbered far behind it
             HeldSessionRecheck: null,// the hold's recheck of this break's ad-laden sessions: { sessions: Map<type, session>, counts for the end-of-break line }
@@ -487,6 +488,8 @@ twitch-videoad.js text/javascript
                     ${describeBackupSwitch.toString()}
                     ${readSegmentNumbers.toString()}
                     ${alignBackupNumbering.toString()}
+                    ${mainNumberCorrection.toString()}
+                    ${shiftSegmentNumbers.toString()}
                     ${noteSignedOutBackupFailure.toString()}
                     ${fetchWithTimeout.toString()}
                     ${removeClientSideAdSlotMarkers.toString()}
@@ -2178,6 +2181,29 @@ twitch-videoad.js text/javascript
         }
         return out.join('\n');
     }
+    // How many numbers too high main lists the live video, compared with the backup the player was just on. Ads use more
+    // segments than the live video they cover, so after a break main has new numbers for segments the player already
+    // played from the backup, and it plays them again. That repeat is what put sound and picture out of step
+    // (2026-12-30, ragnarrlokk, Firefox): from then on Twitch's player gives every picture a length of the repeat plus one
+    // frame, and Firefox shows the picture that much behind the sound until a reload. Matched by Twitch's live
+    // number, else by time stamp; 0 when neither matches. Serialized into the worker blob.
+    function mainNumberCorrection(backupText, mainText) {
+        const backup = readSegmentNumbers(backupText), main = readSegmentNumbers(mainText);
+        const b = backup.filter((x) => x.live !== null).pop(), m = main.filter((x) => x.live !== null).pop();
+        let extra = 0;
+        if (b && m) {
+            extra = (m.seq - m.live) - (b.seq - b.live);
+        } else {
+            for (let i = main.length - 1; i >= 0; i--) {
+                const same = main[i].pdt > 0 ? backup.find((x) => Math.abs(x.pdt - main[i].pdt) < 500) : null;
+                if (same) { extra = main[i].seq - same.seq; break; }
+            }
+        }
+        return main.length && main[0].seq - extra >= 0 ? extra : 0;
+    }
+    function shiftSegmentNumbers(text, by) {
+        return by ? text.replace(/#EXT-X-MEDIA-SEQUENCE:(\d+)/, (line, seq) => '#EXT-X-MEDIA-SEQUENCE:' + Math.max(0, Number(seq) - by)) : text;
+    }
     function describeReleaseJump(fromText, toText) {
         const read = (t) => {
             if (typeof t !== 'string') { return null; }
@@ -2342,6 +2368,7 @@ twitch-videoad.js text/javascript
             return textStr;
         }
         streamInfo.LastSeenAt = Date.now();
+        textStr = shiftSegmentNumbers(textStr, streamInfo.MainNumberShift);
         if (HasTriggeredPlayerReload) {
             HasTriggeredPlayerReload = false;
             streamInfo.LastPlayerReload = Date.now();
@@ -3564,6 +3591,15 @@ twitch-videoad.js text/javascript
                 postMessage({ key: 'ReloadPlayer', kind: 'early' });
             }
         } else if (streamInfo.IsShowingAd) {
+            // Main comes back: keep the numbers the player had on the backup, so it plays nothing twice (1.4.3).
+            if (streamInfo.LastServedBackupM3u8) {
+                const extra = mainNumberCorrection(streamInfo.LastServedBackupM3u8, textStr);
+                if (extra) {
+                    streamInfo.MainNumberShift += extra;
+                    textStr = shiftSegmentNumbers(textStr, extra);
+                    console.log('[AD DEBUG] Main came back with its numbers ' + Math.abs(extra) + (extra > 0 ? ' too high' : ' too low') + ' for the video the player already has — corrected, so nothing plays twice');
+                }
+            }
             // EarlyAdRelease: every poll of the break served from here, not only the marker-carrying
             // ones, so a released main playlist stays released when the marker leaves first.
             if (EarlyAdRelease) {
@@ -5459,7 +5495,7 @@ twitch-videoad.js text/javascript
     //   Other scripts on the page can forge worker messages, so even the backup type is only used if it is on the list.
     // - Only a real click copies (isTrusted), so a page script cannot use the button to fill the clipboard.
     // - It only looks: it never touches the player, and an error in it stops here.
-    const ReportVersion = '1.4.2';
+    const ReportVersion = '1.4.3';
     const ReportBackupTypes = ['site-PS4', 'site', 'embed', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'autoplay'];
     // Pages whose address looks like a channel's.
     const ReportNotChannels = ['directory', 'settings', 'inventory', 'wallet', 'subscriptions', 'friends', 'search', 'downloads', 'turbo', 'prime', 'drops', 'jobs', 'p', 'store', 'videos', 'following', 'login', 'signup', 'payments', 'messages', 'notifications', 'bits', 'redeem', 'logout'];

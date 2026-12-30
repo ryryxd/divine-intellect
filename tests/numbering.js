@@ -2,7 +2,7 @@
 const fs = require('fs'), path = require('path'), assert = require('assert');
 const src = fs.readFileSync(path.join(__dirname, '..', 'twitch-adblock.js'), 'utf8');
 const grab = (name) => { const a = src.indexOf('    function ' + name + '('); return src.slice(a, src.indexOf('\n    }\n', a) + 7); };
-const { read, align } = new Function(grab('readSegmentNumbers') + grab('alignBackupNumbering') + 'return { read: readSegmentNumbers, align: alignBackupNumbering };')();
+const { read, align, extra, shift } = new Function(['readSegmentNumbers', 'alignBackupNumbering', 'mainNumberCorrection', 'shiftSegmentNumbers'].map(grab).join('') + 'return { read: readSegmentNumbers, align: alignBackupNumbering, extra: mainNumberCorrection, shift: shiftSegmentNumbers };')();
 const T0 = Date.parse('2026-12-28T23:07:48.938Z');
 const seg = (ms, live, secs = 2) => '#EXT-X-PROGRAM-DATE-TIME:' + new Date(ms).toISOString() + '\n#EXTINF:' + secs.toFixed(3) + ',' + (live ? 'live' : 'Amazon|1') + '\nhttps://x/' + ms + '.ts\n';
 // A clean session: segment number = live number, 2s each, #8204 at T0.
@@ -31,6 +31,18 @@ assert.strictEqual(read(align({ MainLiveOffset: null }, clean(8202, 14), own0))[
 const lateInfo = { MainLiveOffset: null };
 assert.deepStrictEqual(read(align(lateInfo, main(4, 0), clean(8199, 14))).map((s) => [s.live, s.seq]), [[8211, 0], [8212, 1]]);
 assert.deepStrictEqual(read(align(lateInfo, main(6, 0), clean(8201, 14))).map((s) => [s.live, s.seq]), [[8211, 0], [8212, 1], [8213, 2], [8214, 3]]);
+// Back from a backup after a break whose ads used 3 numbers more than the live video they covered: the same live segment gets
+// the number the player had for it, so nothing plays twice. Also when main is behind, by time stamp alone, and a second time.
+const played = clean(8300, 14);
+for (const off of [3, -2, 0]) {
+    const back = clean(8302, 14).replace('MEDIA-SEQUENCE:8302', 'MEDIA-SEQUENCE:' + (8302 + off));
+    assert.strictEqual(extra(played, back), off);
+    assert.deepStrictEqual(liveOf(shift(back, off))[8313], 8313);
+    assert.strictEqual(extra(played, shift(back, off)), 0);
+    assert.strictEqual(extra(played, back.replace(/#EXT-X-TWITCH-LIVE.*\n/, '')), off);
+}
+assert.strictEqual(shift(played, 0), played);
+for (const bad of ['', null, undefined, '#EXTM3U']) { assert.strictEqual(extra(bad, played), 0); assert.strictEqual(extra(played, bad), 0); }
 // Refused rather than guessed: ads at the backup's edge, no live numbers, nothing left to serve, garbage.
 assert.strictEqual(align({ MainLiveOffset: null }, main(4, 0), main(4, 0)), null);
 assert.strictEqual(align({ MainLiveOffset: null }, main(4, 0), clean(8204, 14).replace(/#EXT-X-TWITCH-LIVE.*\n/, '')), null);
