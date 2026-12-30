@@ -74,13 +74,13 @@ window.live = async (channel, ref, opt = {}) => {
                 const all = new Uint8Array(es.A.reduce((n, x) => n + x.length, 0)); let o = 0; for (const x of es.A) { all.set(x, o); o += x.length; }
                 for (let i = 0; i + 7 < all.length;) { if (all[i] !== 0xff || (all[i + 1] & 0xf0) !== 0xf0) { i++; continue; } const l = (all[i + 3] & 3) << 11 | all[i + 4] << 3 | all[i + 5] >> 5; if (l < 7) { break; } out.n++; i += l; }
                 return out; };
-            setTimeout(() => { const f = self.fetch; self.fetch = async function (u) { const r = await f.apply(this, arguments); try { const url = String(u && u.url || u); if (r.ok && !/\.m3u8|gql|\.wasm|\.js/.test(url)) { const at = Date.now(); r.clone().arrayBuffer().then((b) => { const o = parse(new Uint8Array(b)); bc.postMessage({ src: o ? [at, url.slice(-12), o.A[0], o.A[o.A.length - 1], o.n, o.V[0], o.V[o.V.length - 1], o.V.length] : [at, url.slice(-12), 'not TS', b.byteLength] }); }).catch(() => {}); } } catch {} return r; }; }, 0); }
+            self.tasAfterHook = () => { const f = self.fetch; self.fetch = async function (u) { const r = await f.apply(this, arguments); try { const url = String(u && u.url || u); if (r.ok && !/\.m3u8|gql|\.wasm|\.js/.test(url)) { const at = Date.now(); r.clone().arrayBuffer().then((b) => { const o = parse(new Uint8Array(b)); bc.postMessage({ src: o ? [at, url.slice(-12), o.A[0], o.A[o.A.length - 1], o.n, o.V[0], o.V[o.V.length - 1], o.V.length] : [at, url.slice(-12), 'not TS', b.byteLength] }); }).catch(() => {}); } } catch {} return r; }; }; }
         const real = off ? async (u, t) => t : processM3U8;
         processM3U8 = async function (u, t, f) { if (drift) { t = t.replace(/(#EXT-X-MEDIA-SEQUENCE:)(\d+)/, (x, a, n) => a + (+n + drift)); } t = midMain(t); const s = Date.now(), r = await real(u, t, dirtied(late(f))); try { const i = StreamInfosByUrl[u];
             bc.postMessage({ w, ms: Date.now() - s, raw: digest(t), out: digest(r), b: i && i.ActiveBackupPlayerType, ad: !!(i && i.IsShowingAd), res: i && i.Urls[u] && i.Urls[u].Resolution }); } catch {} return r; };
     };
     const hook = '                    hookWorkerFetch();' + NL;
-    const code = script.slice(script.indexOf(NL) + 1).replace(hook, () => '(' + inWorker.toString().replace(/[\\`$]/g, '\\$&') + ')(\'' + id + '\',' + [opt.lag || 0, opt.mid || null, opt.dirty || null, opt.drift || 0, !!opt.av, !!opt.off].map((x) => JSON.stringify(x)).join() + ');' + NL + hook);
+    const code = script.slice(script.indexOf(NL) + 1).replace(hook, () => '(' + inWorker.toString().replace(/[\\`$]/g, '\\$&') + ')(\'' + id + '\',' + [opt.lag || 0, opt.mid || null, opt.dirty || null, opt.drift || 0, !!opt.av, !!opt.off].map((x) => JSON.stringify(x)).join() + ');' + NL + hook + 'self.tasAfterHook && self.tasAfterHook();' + NL);
     if (opt.playerType) { localStorage.setItem('twitchAdSolutions_playerType', opt.playerType); } else { localStorage.removeItem('twitchAdSolutions_playerType'); }
     history.replaceState(null, '', '/' + channel);
     window.__liveBc = new BroadcastChannel(id);
