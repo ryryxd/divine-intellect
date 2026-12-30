@@ -4,7 +4,7 @@
 // mid labels 30s of the live main stream as an ad 25s after it starts: a repeatable break mid-stream. dirty gives the first
 // backup sessions opened in that break ads of so many seconds; dirty: 6 gives every one the break 6s after it is opened, as
 // Twitch does mid-stream. drift moves main's segment numbers ahead by that many, as earlier breaks on the page do.
-// av: true records in __live.av what is handed to the player: [time, A or V, start, length, offset],
+// av: true records in __live.av what is handed to the player: [time, A or V, start, length, offset, worker],
 // and in __live.src what Twitch sent: [when, name, first and last sound time, sound frames, first and last picture time, pictures]. off: true serves Twitch's own playlists.
 // Then poll liveResult(). lag drops that many of the newest segments from every backup playlist. A hidden page is paused by
 // the browser: keep calling it, and throw away runs where hidden > 0.
@@ -61,7 +61,7 @@ window.live = async (channel, ref, opt = {}) => {
                     if (k === 'tfhd') { id = d.getUint32(a + 4); let p = a + 8 + (fl & 1 ? 8 : 0) + (fl & 2 ? 4 : 0); base = fl & 8 ? d.getUint32(p) : (T['d' + id] || 0); }
                     else if (k === 'tfdt') { start = d.getUint8(a) ? Number(d.getBigUint64(a + 4)) : d.getUint32(a + 4); }
                     else if (k === 'trun') { const n = d.getUint32(a + 4); let p = a + 8 + (fl & 1 ? 4 : 0) + (fl & 4 ? 4 : 0); const step = [0x100, 0x200, 0x400, 0x800].filter((x) => fl & x).length * 4; for (let i = 0; i < n; i++, p += step) { len += fl & 0x100 ? d.getUint32(p) : base; } } });
-                    const t = T[id] || { scale: 1, type: '?' }; bc.postMessage({ av: [t.type, +(start / t.scale).toFixed(3), +(len / t.scale).toFixed(3), +at.toFixed(3)] }); };
+                    const t = T[id] || { scale: 1, type: '?' }; bc.postMessage({ av: [t.type, +(start / t.scale).toFixed(3), +(len / t.scale).toFixed(3), +at.toFixed(3), w] }); };
                 each(d, 0, d.byteLength, (k, a, b) => { if (k === 'moov') { each(d, a, b, (k, a, b) => { if (k === 'trak') { track(a, b); } else if (k === 'mvex') { each(d, a, b, (k, a) => { if (k === 'trex') { T['d' + d.getUint32(a + 4)] = d.getUint32(a + 12); } }); } }); } else if (k === 'moof') { each(d, a, b, (k, a, b) => { if (k === 'traf') { traf(a, b); } }); } });
             } catch (e) { bc.postMessage({ av: ['error', String(e)] }); } return append.apply(this, arguments); }; }
         // The same pieces as Twitch sent them (MPEG-TS): first and last sound and picture times, and how many frames each.
@@ -74,7 +74,8 @@ window.live = async (channel, ref, opt = {}) => {
                 const all = new Uint8Array(es.A.reduce((n, x) => n + x.length, 0)); let o = 0; for (const x of es.A) { all.set(x, o); o += x.length; }
                 for (let i = 0; i + 7 < all.length;) { if (all[i] !== 0xff || (all[i + 1] & 0xf0) !== 0xf0) { i++; continue; } const l = (all[i + 3] & 3) << 11 | all[i + 4] << 3 | all[i + 5] >> 5; if (l < 7) { break; } out.n++; i += l; }
                 return out; };
-            self.tasAfterHook = () => { const f = self.fetch; self.fetch = async function (u) { const r = await f.apply(this, arguments); try { const url = String(u && u.url || u); if (r.ok && !/\.m3u8|gql|\.wasm|\.js/.test(url)) { const at = Date.now(); r.clone().arrayBuffer().then((b) => { const o = parse(new Uint8Array(b)); bc.postMessage({ src: o ? [at, url.slice(-12), o.A[0], o.A[o.A.length - 1], o.n, o.V[0], o.V[o.V.length - 1], o.V.length] : [at, url.slice(-12), 'not TS', b.byteLength] }); }).catch(() => {}); } } catch {} return r; }; }; }
+            const tag = (u) => { try { const x = new URL(u); return x.host.split('.').slice(0, 2).join('.') + ' ' + (x.pathname.match(/\.\w+$/) || [''])[0] + ' ' + x.pathname.slice(1, 9) + (x.search ? ' ?' + [...x.searchParams.keys()].join() : ''); } catch { return '?'; } };
+            self.tasAfterHook = () => { const f = self.fetch; self.fetch = async function (u) { const r = await f.apply(this, arguments); try { const url = String(u && u.url || u); if (r.ok && !/\.m3u8|gql|\.wasm|\.js/.test(url)) { const at = Date.now(); r.clone().arrayBuffer().then((b) => { const o = parse(new Uint8Array(b)); bc.postMessage({ src: o ? [at, w + ' ' + tag(url), o.A[0], o.A[o.A.length - 1], o.n, o.V[0], o.V[o.V.length - 1], o.V.length] : [at, w + ' ' + tag(url), 'not TS', b.byteLength] }); }).catch(() => {}); } } catch {} return r; }; }; }
         const real = off ? async (u, t) => t : processM3U8;
         processM3U8 = async function (u, t, f) { if (drift) { t = t.replace(/(#EXT-X-MEDIA-SEQUENCE:)(\d+)/, (x, a, n) => a + (+n + drift)); } t = midMain(t); const s = Date.now(), r = await real(u, t, dirtied(late(f))); try { const i = StreamInfosByUrl[u];
             bc.postMessage({ w, ms: Date.now() - s, raw: digest(t), out: digest(r), b: i && i.ActiveBackupPlayerType, ad: !!(i && i.IsShowingAd), res: i && i.Urls[u] && i.Urls[u].Resolution }); } catch {} return r; };
