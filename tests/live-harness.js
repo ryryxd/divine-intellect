@@ -4,11 +4,12 @@
 // mid labels 30s of the live main stream as an ad 25s after it starts: a repeatable break mid-stream. dirty gives the first
 // backup sessions opened in that break ads of so many seconds; dirty: 6 gives every one the break 6s after it is opened, as
 // Twitch does mid-stream. drift moves main's segment numbers ahead by that many, as earlier breaks on the page do.
+// av: true records in __live.av what is handed to the player: [time, A or V, start, length, offset]. off: true serves Twitch's own playlists.
 // Then poll liveResult(). lag drops that many of the newest segments from every backup playlist. A hidden page is paused by
 // the browser: keep calling it, and throw away runs where hidden > 0.
 window.live = async (channel, ref, opt = {}) => {
     const NL = String.fromCharCode(10), t0 = performance.now(), now = () => +((performance.now() - t0) / 1000).toFixed(1);
-    const R = window.__live = { channel, ref, log: [], polls: [], samples: [], events: [] };
+    const R = window.__live = { channel, ref, log: [], polls: [], samples: [], events: [], av: [] };
     Object.defineProperty(Document.prototype, 'hidden', { configurable: true, get: () => false });
     Object.defineProperty(Document.prototype, 'visibilityState', { configurable: true, get: () => 'visible' });
     Document.prototype.hasFocus = () => true;
@@ -16,7 +17,7 @@ window.live = async (channel, ref, opt = {}) => {
     const html = await (await fetch('/' + channel)).text();
     const script = await (await fetch('https://raw.githubusercontent.com/ryryxd/divine-intellect/' + ref + '/twitch-adblock.js')).text();
     const id = 'live' + Math.random().toString(36).slice(2);
-    const inWorker = (id, lag, mid, dirty, drift) => {
+    const inWorker = (id, lag, mid, dirty, drift, av, off) => {
         const bc = new BroadcastChannel(id), w = Math.random().toString(36).slice(2, 5), NL = String.fromCharCode(10), cl = console.log;
         console.log = function (...a) { try { bc.postMessage({ w, l: a.join(' ') }); } catch {} return cl.apply(this, a); };
         const digest = (t) => { let q = null, n = 0, ads = 0, first = null, last = null; const live = [];
@@ -50,16 +51,28 @@ window.live = async (channel, ref, opt = {}) => {
             const t = await r.text(); if (!t.includes('#EXTINF')) { return new Response(t); }
             if (!sessions.has(u)) { const secs = dirty[sessions.size] || 0, from = edgeOf(t) + (dirty > 0 ? dirty * 1000 : -4000); sessions.set(u, [from, from + (dirty > 0 ? 60 : secs) * 1000]); }
             const [b0, b1] = sessions.get(u); return new Response(b1 > b0 ? label(t, b0, b1) : t); };
-        const real = processM3U8;
+        // av: the start, length and offset of every piece of sound and picture handed to the player (fragmented MP4).
+        if (av && self.SourceBuffer) { const tracks = new WeakMap(), append = SourceBuffer.prototype.appendBuffer;
+            const each = (d, a, b, f) => { while (a + 8 <= b) { let z = d.getUint32(a), h = 8; const k = String.fromCharCode(...[4, 5, 6, 7].map((i) => d.getUint8(a + i))); if (z === 1) { z = Number(d.getBigUint64(a + 8)); h = 16; } if (z < 8) { break; } f(k, a + h, Math.min(b, a + z)); a += z; } };
+            SourceBuffer.prototype.appendBuffer = function (buf) { try { const d = ArrayBuffer.isView(buf) ? new DataView(buf.buffer, buf.byteOffset, buf.byteLength) : new DataView(buf), T = tracks.get(this) || {}, at = this.timestampOffset; tracks.set(this, T);
+                const track = (a, b) => { let id = 0, scale = 1, type = ''; const walk = (k, a, b) => { if (k === 'tkhd') { id = d.getUint32(a + (d.getUint8(a) ? 20 : 12)); } else if (k === 'mdhd') { scale = d.getUint32(a + (d.getUint8(a) ? 20 : 12)); } else if (k === 'hdlr') { type = d.getUint8(a + 8) === 118 ? 'V' : 'A'; } else if (k === 'mdia') { each(d, a, b, walk); } }; each(d, a, b, walk); T[id] = { scale, type }; };
+                const traf = (a, b) => { let id = 0, base = 0, start = 0, len = 0; each(d, a, b, (k, a) => { const fl = d.getUint32(a) & 0xffffff;
+                    if (k === 'tfhd') { id = d.getUint32(a + 4); let p = a + 8 + (fl & 1 ? 8 : 0) + (fl & 2 ? 4 : 0); base = fl & 8 ? d.getUint32(p) : (T['d' + id] || 0); }
+                    else if (k === 'tfdt') { start = d.getUint8(a) ? Number(d.getBigUint64(a + 4)) : d.getUint32(a + 4); }
+                    else if (k === 'trun') { const n = d.getUint32(a + 4); let p = a + 8 + (fl & 1 ? 4 : 0) + (fl & 4 ? 4 : 0); const step = [0x100, 0x200, 0x400, 0x800].filter((x) => fl & x).length * 4; for (let i = 0; i < n; i++, p += step) { len += fl & 0x100 ? d.getUint32(p) : base; } } });
+                    const t = T[id] || { scale: 1, type: '?' }; bc.postMessage({ av: [t.type, +(start / t.scale).toFixed(3), +(len / t.scale).toFixed(3), +at.toFixed(3)] }); };
+                each(d, 0, d.byteLength, (k, a, b) => { if (k === 'moov') { each(d, a, b, (k, a, b) => { if (k === 'trak') { track(a, b); } else if (k === 'mvex') { each(d, a, b, (k, a) => { if (k === 'trex') { T['d' + d.getUint32(a + 4)] = d.getUint32(a + 12); } }); } }); } else if (k === 'moof') { each(d, a, b, (k, a, b) => { if (k === 'traf') { traf(a, b); } }); } });
+            } catch (e) { bc.postMessage({ av: ['error', String(e)] }); } return append.apply(this, arguments); }; }
+        const real = off ? async (u, t) => t : processM3U8;
         processM3U8 = async function (u, t, f) { if (drift) { t = t.replace(/(#EXT-X-MEDIA-SEQUENCE:)(\d+)/, (x, a, n) => a + (+n + drift)); } t = midMain(t); const s = Date.now(), r = await real(u, t, dirtied(late(f))); try { const i = StreamInfosByUrl[u];
             bc.postMessage({ w, ms: Date.now() - s, raw: digest(t), out: digest(r), b: i && i.ActiveBackupPlayerType, ad: !!(i && i.IsShowingAd), res: i && i.Urls[u] && i.Urls[u].Resolution }); } catch {} return r; };
     };
     const hook = '                    hookWorkerFetch();' + NL;
-    const code = script.slice(script.indexOf(NL) + 1).replace(hook, () => '(' + inWorker.toString().replace(/[\\`$]/g, '\\$&') + ')(\'' + id + '\',' + [opt.lag || 0, opt.mid || null, opt.dirty || null, opt.drift || 0].map((x) => JSON.stringify(x)).join() + ');' + NL + hook);
+    const code = script.slice(script.indexOf(NL) + 1).replace(hook, () => '(' + inWorker.toString().replace(/[\\`$]/g, '\\$&') + ')(\'' + id + '\',' + [opt.lag || 0, opt.mid || null, opt.dirty || null, opt.drift || 0, !!opt.av, !!opt.off].map((x) => JSON.stringify(x)).join() + ');' + NL + hook);
     if (opt.playerType) { localStorage.setItem('twitchAdSolutions_playerType', opt.playerType); } else { localStorage.removeItem('twitchAdSolutions_playerType'); }
     history.replaceState(null, '', '/' + channel);
     window.__liveBc = new BroadcastChannel(id);
-    window.__liveBc.onmessage = (e) => { const d = e.data; if (d.l) { R.log.push(now() + ' ' + d.w + ' ' + d.l); } else { d.t = now(); R.polls.push(d); } };
+    window.__liveBc.onmessage = (e) => { const d = e.data; if (d.av) { R.av.push([now(), ...d.av]); } else if (d.l) { R.log.push(now() + ' ' + d.w + ' ' + d.l); } else { d.t = now(); R.polls.push(d); } };
     (0, eval)(code);
     document.open(); document.write(html); document.close();
     const cl = console.log; console.log = function (...a) { try { R.log.push(now() + ' main ' + a.join(' ')); } catch {} return cl.apply(this, a); };
