@@ -30,11 +30,14 @@ for (const where of ['trun', 'tfhd']) {
     const two = Buffer.concat([piece(720000, 180000), piece(721500, 180000)]), big = new Uint8Array(two.length + 32); big.set(two, 16);
     const x = repair(sb, new DataView(big.buffer, 16, two.length), 0); assert.strictEqual(x.byteLength, two.length); assert.strictEqual(lengthOf(x), 1500); assert.strictEqual(lengthOf(x.subarray(two.length / 2)), 1500);
     const y = repair(sb, new Uint8Array(piece(723000, 180000)).buffer, 0); assert.strictEqual(lengthOf(y), 1500); }
-// Left alone: sound, pieces with many pictures, low frame rates, a new video with its own time, and things that are not video.
+// Twitch's player sends the video's description again ahead of every 2s piece: the first picture after it is repaired too.
+{ const { repair, state } = fresh(), sb = {}; repair(sb, init('vide', 1000000), 0); for (let i = 0; i < 9; i++) { repair(sb, piece(20000000 + i * 16667, 16667), 0); }
+    for (let i = 0; i < 9; i++) { if (i % 3 === 0) { repair(sb, init('vide', 1000000), 0); } assert.strictEqual(lengthOf(repair(sb, piece(16000000 + i * 16667, 4001000), 0)), 16667, 'picture ' + i); }
+    assert.strictEqual(state.count, 9); }
+// Left alone: sound, pieces with many pictures, low frame rates, and things that are not video.
 { const { repair } = fresh(), sb = {}, same = (d, why) => assert.strictEqual(repair(sb, d, 0), d, why);
     same(init('soun', 48000)); same(piece(48000, 1024)); same(piece(0, 480000), 'sound');
     same(init('vide', 90000)); same(piece(900000, 1500)); same(piece(720000, 180000, { count: 2 }), 'many pictures'); same(piece(0, 180000), 'after such a piece nothing is known');
-    same(init('vide', 90000)); same(piece(900000, 1500)); same(init('vide', 90000)); same(piece(0, 180000), 'new video');
     same(init('vide', 1000)); for (let i = 0; i < 9; i++) { same(piece(i * 200, 200), '5 pictures a second'); }
     for (const d of [Buffer.alloc(0), Buffer.from('G@\x11junkjunkjunk'), Buffer.concat([u32(4), Buffer.from('moof')]), piece(1, 1).subarray(0, 50)]) { try { same(d, 'junk'); } catch (e) { if (e.code === 'ERR_ASSERTION') { throw e; } } } }
 console.log('sync tests passed');

@@ -294,8 +294,7 @@ twitch-videoad.js text/javascript
         const fixes = [];
         boxes(0, d.byteLength, (type, a, b) => {
             if (type === MOOV) {
-                T.scale = T.base = 0;
-                T.start = T.end = NaN;
+                T.scale = T.base = 0; // the times stay: Twitch's player sends this ahead of every 2s piece
                 const bases = {};
                 boxes(a, b, (type, a, b) => {
                     if (type === MVEX) { boxes(a, b, (type, a) => { if (type === TREX) { bases[d.getUint32(a + 4)] = d.getUint32(a + 12); } }); }
