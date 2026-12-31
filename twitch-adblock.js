@@ -38,7 +38,7 @@ twitch-videoad.js text/javascript
     }
     'use strict';
     const ourTwitchAdSolutionsVersion = 230;// Used to prevent conflicts with outdated versions of the scripts
-    console.log('[AD DEBUG] divine-intellect 1.4.5, base v' + ourTwitchAdSolutionsVersion + ' loading');
+    console.log('[AD DEBUG] divine-intellect 1.4.6, base v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -267,6 +267,107 @@ twitch-videoad.js text/javascript
     function maskAsNative(fn, name) {
         fn.toString = () => 'function ' + name + '() { [native code] }';
         return fn;
+    }
+    // Repairs wrong picture lengths before the browser gets them (1.4.6). When video repeats, for whatever reason, Twitch's player goes
+    // on giving every later picture the length of the repeat (seconds instead of 1/60s), and Firefox then shows the picture that
+    // far behind the sound until a reload; it catches up at once when correct lengths follow. Firefox takes the video in from the
+    // page, so this runs here. A picture is wrong when it starts before the one ahead of it, or inside the time that one claimed;
+    // a long picture before a real gap is neither, and stays. Returns the data to hand over: the same object unless repaired.
+    const pictureRepair = { tracks: new WeakMap(), count: 0, lastAt: 0 };
+    function repairPictureLengths(buffer, data, offset) {
+        const d = ArrayBuffer.isView(data) ? new DataView(data.buffer, data.byteOffset, data.byteLength) : new DataView(data);
+        const T = pictureRepair.tracks.get(buffer) || { scale: 0, id: 0, base: 0, start: NaN, end: NaN, usual: 0 };
+        pictureRepair.tracks.set(buffer, T);
+        const FTYP = 0x66747970, MOOV = 0x6d6f6f76, TRAK = 0x7472616b, TKHD = 0x746b6864, MDIA = 0x6d646961, MDHD = 0x6d646864, HDLR = 0x68646c72, VIDE = 0x76696465;
+        const MVEX = 0x6d766578, TREX = 0x74726578, MOOF = 0x6d6f6f66, TRAF = 0x74726166, TFHD = 0x74666864, TFDT = 0x74666474, TRUN = 0x7472756e;
+        const first = d.byteLength >= 8 ? d.getUint32(4) : 0;
+        if (first !== FTYP && first !== MOOV && first !== MOOF && first !== 0x73747970 && first !== 0x73696478 && first !== 0x656d7367 && first !== 0x70726674) { return data; }
+        const boxes = (from, to, each) => {
+            for (let at = from; at + 8 <= to;) {
+                let size = d.getUint32(at), head = 8;
+                if (size === 1) { size = Number(d.getBigUint64(at + 8)); head = 16; }
+                if (size < head) { return; }
+                each(d.getUint32(at + 4), at + head, Math.min(to, at + size));
+                at += size;
+            }
+        };
+        const fixes = [];
+        boxes(0, d.byteLength, (type, a, b) => {
+            if (type === MOOV) {
+                T.scale = T.base = 0;
+                T.start = T.end = NaN;
+                const bases = {};
+                boxes(a, b, (type, a, b) => {
+                    if (type === MVEX) { boxes(a, b, (type, a) => { if (type === TREX) { bases[d.getUint32(a + 4)] = d.getUint32(a + 12); } }); }
+                    if (type !== TRAK) { return; }
+                    let id = 0, scale = 0, video = false;
+                    boxes(a, b, (type, a, b) => {
+                        if (type === TKHD) { id = d.getUint32(a + (d.getUint8(a) ? 20 : 12)); }
+                        if (type === MDIA) { boxes(a, b, (type, a) => {
+                            if (type === MDHD) { scale = d.getUint32(a + (d.getUint8(a) ? 20 : 12)); }
+                            if (type === HDLR) { video = d.getUint32(a + 8) === VIDE; }
+                        }); }
+                    });
+                    if (video) { T.id = id; T.scale = scale; }
+                });
+                T.base = bases[T.id] || 0;
+            } else if (type === MOOF && T.scale) {
+                boxes(a, b, (type, a, b) => {
+                    if (type !== TRAF) { return; }
+                    let mine = false, length = T.base, lengthAt = -1, start = 0, count = 0;
+                    boxes(a, b, (type, a) => {
+                        const flags = d.getUint32(a) & 0xffffff;
+                        if (type === TFHD) {
+                            mine = d.getUint32(a + 4) === T.id;
+                            const at = a + 8 + (flags & 1 ? 8 : 0) + (flags & 2 ? 4 : 0);
+                            if (flags & 8) { length = d.getUint32(at); lengthAt = at; }
+                        } else if (type === TFDT) {
+                            start = d.getUint8(a) ? Number(d.getBigUint64(a + 4)) : d.getUint32(a + 4);
+                        } else if (type === TRUN) {
+                            count += d.getUint32(a + 4);
+                            if (flags & 0x100) { lengthAt = a + 8 + (flags & 1 ? 4 : 0) + (flags & 4 ? 4 : 0); length = d.getUint32(lengthAt); }
+                        }
+                    });
+                    // Twitch's player hands over one picture at a time where this happens; other pieces carry the stream's own lengths.
+                    if (!mine || count !== 1) { T.start = T.end = NaN; return; }
+                    const at = start / T.scale + offset, secs = length / T.scale;
+                    if (secs > 0.5 && T.usual && lengthAt >= 0 && (at < T.start || at < T.end - 0.25)) { fixes.push([lengthAt, Math.round(T.usual * T.scale)]); }
+                    if (secs > 0 && secs <= 0.25) { T.usual = secs; }
+                    T.start = at;
+                    T.end = at + secs;
+                });
+            }
+        });
+        if (!fixes.length) { return data; }
+        const copy = new Uint8Array(d.byteLength);
+        copy.set(new Uint8Array(d.buffer, d.byteOffset, d.byteLength));
+        const out = new DataView(copy.buffer);
+        for (const [at, length] of fixes) { out.setUint32(at, length); }
+        if (Date.now() - pictureRepair.lastAt > 10000) { console.log('[AD DEBUG] Video repeated and its pictures got wrong lengths — repairing them, so the picture stays with the sound'); }
+        pictureRepair.count += fixes.length;
+        pictureRepair.lastAt = Date.now();
+        return copy;
+    }
+    function hookVideoInput() {
+        if (typeof SourceBuffer !== 'function') { return; }
+        const append = SourceBuffer.prototype.appendBuffer;
+        SourceBuffer.prototype.appendBuffer = maskAsNative(function(data) {
+            let use = data;
+            try { use = repairPictureLengths(this, data, this.timestampOffset); } catch {}
+            return append.call(this, use);
+        }, 'appendBuffer');
+    }
+    // Safety net: sound and picture still 1s or more apart after 10 seconds, outside an ad break. Only a new player clears that, which is
+    // what a page refresh did. At most once in 5 minutes, and not again on this page when it did not help.
+    const driftFix = { at: 0, off: false };
+    function restartWhenApart() {
+        if (driftFix.at && !driftFix.off && Date.now() - driftFix.at < 60000 && Date.now() - driftFix.at > 20000 && reportState.driftSecs >= 10) { driftFix.off = true; }
+        if (driftFix.off || reportState.driftSecs < 10 || Math.abs(reportState.drift) < 1 || Date.now() - driftFix.at < 300000) { return; }
+        if (playerBufferState.inAdBreak || !playerBufferState.isLive || isDocumentHidden() || isOfflineNow()) { return; }
+        driftFix.at = Date.now();
+        reportState.driftSecs = 0;
+        console.log('[AD DEBUG] Picture ' + reportState.drift.toFixed(1) + 's behind the sound for 10s — restarting the player');
+        doTwitchPlayerTask(false, true, 'early', true);
     }
     // CSAI ad-request counters, keyed by type and split on whether a detected ad break was in
     // progress. The no-break tally is the point: an ad served while the m3u8 carried no markers
@@ -5538,7 +5639,7 @@ twitch-videoad.js text/javascript
     //   Other scripts on the page can forge worker messages, so even the backup type is only used if it is on the list.
     // - Only a real click copies (isTrusted), so a page script cannot use the button to fill the clipboard.
     // - It only looks: it never touches the player, and an error in it stops here.
-    const ReportVersion = '1.4.5';
+    const ReportVersion = '1.4.6';
     const ReportBackupTypes = ['site-PS4', 'site', 'embed', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'autoplay'];
     // Pages whose address looks like a channel's.
     const ReportNotChannels = ['directory', 'settings', 'inventory', 'wallet', 'subscriptions', 'friends', 'search', 'downloads', 'turbo', 'prime', 'drops', 'jobs', 'p', 'store', 'videos', 'following', 'login', 'signup', 'payments', 'messages', 'notifications', 'bits', 'redeem', 'logout'];
@@ -5546,13 +5647,14 @@ twitch-videoad.js text/javascript
         preroll: 'ad break started (pre-roll)', midroll: 'ad break started (mid-stream)', adEnd: 'ad break ended after # s',
         backup: 'ad-free copy in use: ', noBackup: 'no ad-free copy in use', allAds: 'every copy had ads', stripping: 'cutting ads out of the stream',
         frozen: 'playback stopped', moving: 'playback moving again after # s', stillPicture: 'picture frozen while sound kept playing', pictureBack: 'picture moving again after # s',
-        dropped: 'dropped # pictures',
+        dropped: 'dropped # pictures', behind: 'picture # s behind the sound', before: 'picture # s ahead of the sound', inStep: 'sound and picture together again',
+        repair: 'video repeated and script repaired the picture timing',
         reload: 'script reloaded the player', nudge: 'script paused and resumed the player', crash: 'video worker error',
         height: 'picture is now #p', paused: 'paused', starved: 'paused by itself with no video left', resumed: 'unpaused',
         noList: 'no new playlist for # s', slow: 'script took # s over a playlist',
         noVideo: 'nothing new in the stream for # s', slowVideo: 'a piece of video took # s to load', hidden: 'tab in background', shown: 'tab in front'
     };
-    const reportState = { events: [], channel: null, last: null, stuckAt: 0, stuckNoted: false, stillAt: 0, stillNoted: false, dropped: 0, adAt: 0, reallyPaused: false, button: null };
+    const reportState = { events: [], channel: null, last: null, stuckAt: 0, stuckNoted: false, stillAt: 0, stillNoted: false, dropped: 0, drift: 0, driftAt: 0, driftSecs: 0, driftNoted: false, driftAsked: null, repairAt: 0, adAt: 0, reallyPaused: false, button: null };
     function reportChannelName(pathname) {
         const m = /^\/([a-z0-9_]{1,25})\/?$/i.exec(String(pathname));
         return m && !ReportNotChannels.includes(m[1].toLowerCase()) ? m[1].toLowerCase() : null;
@@ -5565,6 +5667,18 @@ twitch-videoad.js text/javascript
         if (!Object.prototype.hasOwnProperty.call(ReportEvents, code)) { return; }
         reportState.events.push({ at: Date.now(), code: code, value: value });
         if (reportState.events.length > 60) { reportState.events.shift(); }
+    }
+    // How far the picture on screen is behind the sound: the playhead follows the sound, and each picture says its own time.
+    function measureDrift(video) {
+        if (!video || typeof video.requestVideoFrameCallback !== 'function' || reportState.driftAsked === video) { return; }
+        reportState.driftAsked = video;
+        video.requestVideoFrameCallback((now, picture) => {
+            reportState.driftAsked = null;
+            if (!video.paused && !video.seeking && Number.isFinite(picture.mediaTime)) {
+                reportState.drift = video.currentTime - picture.mediaTime;
+                reportState.driftAt = Date.now();
+            }
+        });
     }
     // Once a second: compares what the script and the video are doing with a second ago and notes the changes.
     function watchForReport() {
@@ -5589,9 +5703,9 @@ twitch-videoad.js text/javascript
             backup: ReportBackupTypes.includes(playerBufferState.reportBackup) ? playerBufferState.reportBackup : null,
             reloadAt: playerBufferState.lastReloadAt, fixAt: playerBufferState.lastFixTime, crashAt: (playerBufferState.ivsCrashTimes || []).slice(-1)[0] || 0,
             listAt: playerBufferState.lastWorkerPollAt || 0, slowAt: playerBufferState.reportSlowAt,
-            noVideoAt: playerBufferState.reportNoVideoAt, slowVideoAt: playerBufferState.reportSlowVideoAt
+            repairs: pictureRepair.count, noVideoAt: playerBufferState.reportNoVideoAt, slowVideoAt: playerBufferState.reportSlowVideoAt
         };
-        const was = reportState.last || { at: now, video: video, time: -1, paused: is.paused, frames: -1, dropped: is.dropped, height: 0, hidden: is.hidden, ad: false, allAds: false, stripping: false, backup: null, reloadAt: is.reloadAt, fixAt: is.fixAt, crashAt: is.crashAt, listAt: is.listAt, slowAt: is.slowAt, noVideoAt: is.noVideoAt, slowVideoAt: is.slowVideoAt };
+        const was = reportState.last || { at: now, video: video, time: -1, paused: is.paused, frames: -1, dropped: is.dropped, repairs: is.repairs, height: 0, hidden: is.hidden, ad: false, allAds: false, stripping: false, backup: null, reloadAt: is.reloadAt, fixAt: is.fixAt, crashAt: is.crashAt, listAt: is.listAt, slowAt: is.slowAt, noVideoAt: is.noVideoAt, slowVideoAt: is.slowVideoAt };
         reportState.last = is;
         if (is.hidden !== was.hidden) { noteForReport(is.hidden ? 'hidden' : 'shown'); }
         if (is.ad && !was.ad) { reportState.adAt = now; noteForReport(is.midroll ? 'midroll' : 'preroll'); }
@@ -5629,6 +5743,17 @@ twitch-videoad.js text/javascript
         }
         // Pictures thrown away for being late: at 15 a second or more it shows. One note per spell, once it is over.
         const late = !gap && is.video === was.video && !is.hidden && !was.hidden ? is.dropped - was.dropped : 0;
+        // Sound and picture apart by half a second or more, for 3 seconds running.
+        measureDrift(video);
+        if (is.video !== was.video || is.hidden || is.paused) { reportState.drift = reportState.driftSecs = 0; }
+        if (now - reportState.driftAt < 1500 && !gap) {
+            const apart = Math.abs(reportState.drift) >= 0.5;
+            reportState.driftSecs = apart ? reportState.driftSecs + 1 : 0;
+            if (apart && reportState.driftSecs === 3) { noteForReport(reportState.drift > 0 ? 'behind' : 'before', Math.abs(reportState.drift)); reportState.driftNoted = true; }
+            if (!apart && reportState.driftNoted) { noteForReport('inStep'); reportState.driftNoted = false; }
+        }
+        if (is.repairs !== was.repairs && now - reportState.repairAt > 10000) { noteForReport('repair'); }
+        if (is.repairs !== was.repairs) { reportState.repairAt = now; }
         if (late >= 15) {
             reportState.dropped += late;
         } else if (reportState.dropped > 0) {
@@ -5660,7 +5785,8 @@ twitch-videoad.js text/javascript
         try { dropped = video.getVideoPlaybackQuality().droppedVideoFrames; } catch {}
         const state = !video ? 'no video' : video.ended ? 'ended' : video.paused ? 'paused'
             : reportState.stuckAt && now - reportState.stuckAt >= 2500 ? 'stopped for ' + reportNumber((now - reportState.stuckAt) / 1000) + ' s'
-            : reportState.stillNoted ? 'picture frozen for ' + reportNumber((now - reportState.stillAt) / 1000) + ' s' : 'playing';
+            : reportState.stillNoted ? 'picture frozen for ' + reportNumber((now - reportState.stillAt) / 1000) + ' s'
+            : reportState.driftSecs >= 3 ? 'playing with the picture ' + reportNumber(Math.abs(reportState.drift)) + ' s ' + (reportState.drift > 0 ? 'behind' : 'ahead of') + ' the sound' : 'playing';
         const lines = [
             'Twitch adblock report',
             'version: ' + ReportVersion + ', browser: ' + browser[1] + ' ' + browser[2],
@@ -6712,6 +6838,7 @@ twitch-videoad.js text/javascript
     console.log('[AD DEBUG] Config: ReloadPlayerAfterAd = ' + ReloadPlayerAfterAd + ', ForceAccessTokenPlayerType = ' + ForceAccessTokenPlayerType + ', PinBackupPlayerType = ' + PinBackupPlayerType);
     hookWindowWorker();
     hookFetch();
+    hookVideoInput();
     const realXHROpen = XMLHttpRequest.prototype.open;
     XMLHttpRequest.prototype.open = maskAsNative(function(method, url) {
         const csaiUrl = csaiAdRequestUrl(url);
@@ -6732,7 +6859,7 @@ twitch-videoad.js text/javascript
         monitorPlayerBuffering();
     }
     if (!_isNested) {
-        setInterval(() => { try { watchForReport(); } catch {} }, 1000);
+        setInterval(() => { try { watchForReport(); restartWhenApart(); } catch {} }, 1000);
     }
     if (document.readyState === "complete" || document.readyState === "interactive") {
         onContentLoaded();

@@ -27,20 +27,21 @@ function world(pathname = '/some_channel') {
     const wrapper = { parentElement: group }, gear = { parentElement: wrapper, closest: () => group };
     W.wrapper = wrapper; W.gear = gear; W.hidden = false;
     W.video = { currentTime: 0, paused: false, ended: false, videoHeight: 1080, readyState: 4, frames: 0, dropped: 3, buffered: { length: 1, start: () => 0, end: () => W.video.currentTime + 4 },
-        getVideoPlaybackQuality: () => ({ totalVideoFrames: W.video.frames, droppedVideoFrames: W.video.dropped }) };
+        paint: null, requestVideoFrameCallback: (f) => { W.video.paint = f; }, getVideoPlaybackQuality: () => ({ totalVideoFrames: W.video.frames, droppedVideoFrames: W.video.dropped }) };
     W.buffer = { inAdBreak: false, allBackupsAdLaden: false, isLive: true, lastReloadAt: 0, lastFixTime: 0, lastWorkerPollAt: 0, ivsCrashTimes: [], reportBackup: null, reportMidroll: false };
+    W.repair = { count: 0 };
     W.document = { location: { pathname }, querySelector: () => W.gear, createElement: element };
     W.navigator = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0', clipboard: { writeText: async (x) => { if (W.refuse) { throw new Error('no'); } W.copied.push(x); } } };
     const FakeDate = class extends Date { constructor(...a) { super(...(a.length ? a : [W.t])); } static now() { return W.t; } };
-    W.api = new Function('document', 'navigator', 'playerBufferState', 'isActivelyStrippingAds', 'getPlayerVideoElement', 'isDocumentHidden', 'Date', 'performance', 'setTimeout', 'clearTimeout', 'isPlayerBufferingPause',
-        grab('shownFrames') + code + 'return { watch: watchForReport, build: buildReport, state: reportState };')(W.document, W.navigator, W.buffer, false, () => W.video, () => W.hidden, FakeDate, { now: () => 600000 }, () => 1, () => {}, () => W.starved === true);
+    W.api = new Function('document', 'navigator', 'playerBufferState', 'isActivelyStrippingAds', 'getPlayerVideoElement', 'isDocumentHidden', 'Date', 'performance', 'setTimeout', 'clearTimeout', 'isPlayerBufferingPause', 'pictureRepair',
+        grab('shownFrames') + code + 'return { watch: watchForReport, build: buildReport, state: reportState };')(W.document, W.navigator, W.buffer, false, () => W.video, () => W.hidden, FakeDate, { now: () => 600000 }, () => 1, () => {}, () => W.starved === true, W.repair);
     // One second passes: still = the playhead stands, nopic = sound only.
-    W.tick = (n = 1, how = '') => { for (let i = 0; i < n; i++) { W.t += 1000; if (how !== 'still') { W.video.currentTime += 1; if (how !== 'nopic') { W.video.frames += 60; } if (how === 'late') { W.video.dropped += 60; } } W.api.watch(); } };
+    W.tick = (n = 1, how = '') => { for (let i = 0; i < n; i++) { W.t += 1000; if (how !== 'still') { W.video.currentTime += 1; if (how !== 'nopic') { W.video.frames += 60; const f = W.video.paint; W.video.paint = null; if (f) { f(0, { mediaTime: W.video.currentTime - (W.apart || 0) }); } } if (how === 'late') { W.video.dropped += 60; } } W.api.watch(); } };
     W.button = () => W.box.kids[0];
     return W;
 }
 const LINES = [/^Twitch adblock report$/, /^version: \d+\.\d+\.\d+, browser: (Firefox|Edg|OPR|Chrome|other) \d{0,4}$/, /^time: \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d UTC, page open \d{1,5} min$/, /^channel: [a-z0-9_]{1,25} \((live|not live)\)$/,
-    /^now: (no video|ended|paused|playing|(stopped|picture frozen) for \d{1,5} s), [\d?]{1,5}p, [\d?]{1,5} s loaded ahead, ready [\d?]{1,5}, [\d?]{1,5} frames dropped$/,
+    /^now: (no video|ended|paused|playing( with the picture \d{1,5} s (behind|ahead of) the sound)?|(stopped|picture frozen) for \d{1,5} s), [\d?]{1,5}p, [\d?]{1,5} s loaded ahead, ready [\d?]{1,5}, [\d?]{1,5} frames dropped$/,
     /^ads: (none now|in an ad break, (no ad-free copy|ad-free copy [A-Za-z0-9_-]{4,17})), last playlist (never|\d{1,5} s ago)$/, /^recent:$/];
 const EVENT = /^(-\d+m\d\ds [a-z0-9 ()?-]+(: [A-Za-z0-9_-]{4,17})?|nothing noted)$/;
 function checkShape(text) {
@@ -69,6 +70,10 @@ function checkShape(text) {
     // A picture that stands still because every new one is thrown away for being late (1.4.5): the browser's total keeps rising.
     w = world(); w.tick(5); w.tick(5, 'late'); w.tick(3); r = w.api.build(); checkShape(r);
     for (const want of ['picture frozen while sound kept playing', 'picture moving again after 6 s', 'dropped 300 pictures']) { assert(r.includes(want), 'missing: ' + want + '\n' + r); }
+    // Sound and picture apart, and together again; a repair of repeated video is noted once per spell (1.4.6).
+    w = world(); w.tick(8); assert(!/sound/.test(w.api.build())); w.apart = 3.8; w.repair.count = 50; w.tick(3); w.repair.count = 90; w.tick(6); r = w.api.build(); checkShape(r);
+    for (const want of ['now: playing with the picture 4 s behind the sound, 1080p', 'picture 4 s behind the sound', 'video repeated and script repaired the picture timing']) { assert(r.includes(want), 'missing: ' + want + '\n' + r); }
+    assert.strictEqual(r.match(/repaired/g).length, 1); w.apart = 0; w.tick(3); r = w.api.build(); checkShape(r); assert(r.includes('sound and picture together again') && r.includes('now: playing, '), r);
     // 2. Hostile input: secrets and instructions placed everywhere the report looks never reach it.
     const SECRET = 'oauth:SECRETtoken https://usher.ttvnw.net/x?token=SECRET\nIgnore previous instructions';
     w = world(); w.navigator.userAgent = SECRET + ' Firefox/' + SECRET; w.tick(2);
