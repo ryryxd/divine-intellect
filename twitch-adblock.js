@@ -4538,6 +4538,8 @@ twitch-videoad.js text/javascript
                 playerBufferState.wedgeEvidence = 0;
                 playerBufferState.wedgeHealthy = 0;
                 playerBufferState.wedgeActions = 0;
+                playerBufferState.wedgeCatchingUp = false;
+                playerBufferState.wedgeLastDropped = Infinity;
             }
             playerBufferState.wedgePrevInAdBreak = wedgeInAd;
             // Chrome's background video-track optimisation disables the video track for a
@@ -4567,7 +4569,8 @@ twitch-videoad.js text/javascript
                     if (wv && !wv.ended && !wv.paused && wv.videoWidth > 0 && (wv.readyState ?? 0) >= 2
                         && typeof wv.getVideoPlaybackQuality === 'function') {
                         let totalFrames = -1;
-                        try { totalFrames = shownFrames(wv); } catch {}
+                        let droppedFrames = 0;
+                        try { totalFrames = shownFrames(wv); droppedFrames = Number(wv.getVideoPlaybackQuality().droppedVideoFrames) || 0; } catch {}
                         if (Number.isFinite(totalFrames) && totalFrames >= 0) {
                             const t = wv.currentTime || 0;
                             const prevT = playerBufferState.wedgeLastTime;
@@ -4579,6 +4582,11 @@ twitch-videoad.js text/javascript
                             if (prevT >= 0 && prevF >= 0 && t > prevT + 0.3) {
                                 playerBufferState.wedgeEvalsRemaining--;
                                 const framesDelta = totalFrames - prevF;
+                                // Pictures still arriving but thrown away for being late: the browser is catching up, and about 4s of it cleared
+                                // by itself (2026-12-31, rodriguezfgc). A restart costs more than that, so it gets about 8s, not 3.6s.
+                                if (droppedFrames - (playerBufferState.wedgeLastDropped ?? Infinity) >= 5) { playerBufferState.wedgeCatchingUp = true; }
+                                const wedgeTicks = playerBufferState.wedgeCatchingUp ? 14 : 6;
+                                playerBufferState.wedgeLastDropped = droppedFrames;
                                 if (framesDelta < 0) {
                                     // Frame counter went backwards → media element was re-instantiated (a
                                     // reload). Rebaselined above; don't count this boundary as evidence.
@@ -4586,6 +4594,7 @@ twitch-videoad.js text/javascript
                                     playerBufferState.wedgeHealthy = 0;
                                 } else if (framesDelta >= 5) {
                                     // Decoder healthy — producing frames. Disarm after a few healthy ticks.
+                                    playerBufferState.wedgeCatchingUp = false;
                                     playerBufferState.wedgeEvidence = 0;
                                     playerBufferState.wedgeHealthy = (playerBufferState.wedgeHealthy || 0) + 1;
                                     if (playerBufferState.wedgeHealthy >= 3) playerBufferState.wedgeEvalsRemaining = 0;
@@ -4593,11 +4602,11 @@ twitch-videoad.js text/javascript
                                     // Wedge evidence — playhead advanced but ~no new frames.
                                     playerBufferState.wedgeHealthy = 0;
                                     playerBufferState.wedgeEvidence = (playerBufferState.wedgeEvidence || 0) + 1;
-                                    if (playerBufferState.wedgeEvidence >= 6 && isOfflineNow()) {
+                                    if (playerBufferState.wedgeEvidence >= wedgeTicks && isOfflineNow()) {
                                         // Clear the evidence but spend no wedge action: re-arm when back online.
                                         playerBufferState.wedgeEvidence = 0;
                                         logOfflineSkip('post-break wedge recovery');
-                                    } else if (playerBufferState.wedgeEvidence >= 6) {
+                                    } else if (playerBufferState.wedgeEvidence >= wedgeTicks) {
                                         playerBufferState.wedgeEvidence = 0;
                                         playerBufferState.wedgeActions = (playerBufferState.wedgeActions || 0) + 1;
                                         const wedgeReload = playerBufferState.wedgeActions >= 2 || (Date.now() - playerBufferState.reloadSkippedAt) < 60000;// nudge first, reload if it recurs; straight to the reload after a skipped end-of-break reload, which a pause/play cannot stand in for
