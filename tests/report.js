@@ -12,6 +12,7 @@ for (const bad of [/localStorage|sessionStorage|indexedDB|cookie/i, /\bfetch\(|X
 }
 assert.strictEqual((src.match(/navigator\.clipboard/g) || []).length, 1, 'one clipboard use');
 assert(code.includes('navigator.clipboard.writeText(buildReport())') && !/clipboard\.read/.test(src), 'clipboard is only written');
+const grab = (name) => { const a = src.indexOf('    function ' + name + '('); return src.slice(a, src.indexOf('\n    }\n', a) + 7); };
 const versions = [src.match(/divine-intellect (\d+\.\d+\.\d+), base/)[1], code.match(/ReportVersion = '([^']+)'/)[1]];
 assert.strictEqual(versions[0], versions[1], 'report version equals the version in the loading line');
 
@@ -25,16 +26,16 @@ function world(pathname = '/some_channel') {
     const group = { insertBefore(node, before) { W.before = before; node.isConnected = true; W.box = node; } };
     const wrapper = { parentElement: group }, gear = { parentElement: wrapper, closest: () => group };
     W.wrapper = wrapper; W.gear = gear; W.hidden = false;
-    W.video = { currentTime: 0, paused: false, ended: false, videoHeight: 1080, readyState: 4, frames: 0, buffered: { length: 1, start: () => 0, end: () => W.video.currentTime + 4 },
-        getVideoPlaybackQuality: () => ({ totalVideoFrames: W.video.frames, droppedVideoFrames: 3 }) };
+    W.video = { currentTime: 0, paused: false, ended: false, videoHeight: 1080, readyState: 4, frames: 0, dropped: 3, buffered: { length: 1, start: () => 0, end: () => W.video.currentTime + 4 },
+        getVideoPlaybackQuality: () => ({ totalVideoFrames: W.video.frames, droppedVideoFrames: W.video.dropped }) };
     W.buffer = { inAdBreak: false, allBackupsAdLaden: false, isLive: true, lastReloadAt: 0, lastFixTime: 0, lastWorkerPollAt: 0, ivsCrashTimes: [], reportBackup: null, reportMidroll: false };
     W.document = { location: { pathname }, querySelector: () => W.gear, createElement: element };
     W.navigator = { userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:146.0) Gecko/20100101 Firefox/146.0', clipboard: { writeText: async (x) => { if (W.refuse) { throw new Error('no'); } W.copied.push(x); } } };
     const FakeDate = class extends Date { constructor(...a) { super(...(a.length ? a : [W.t])); } static now() { return W.t; } };
     W.api = new Function('document', 'navigator', 'playerBufferState', 'isActivelyStrippingAds', 'getPlayerVideoElement', 'isDocumentHidden', 'Date', 'performance', 'setTimeout', 'clearTimeout', 'isPlayerBufferingPause',
-        code + 'return { watch: watchForReport, build: buildReport, state: reportState };')(W.document, W.navigator, W.buffer, false, () => W.video, () => W.hidden, FakeDate, { now: () => 600000 }, () => 1, () => {}, () => W.starved === true);
+        grab('shownFrames') + code + 'return { watch: watchForReport, build: buildReport, state: reportState };')(W.document, W.navigator, W.buffer, false, () => W.video, () => W.hidden, FakeDate, { now: () => 600000 }, () => 1, () => {}, () => W.starved === true);
     // One second passes: still = the playhead stands, nopic = sound only.
-    W.tick = (n = 1, how = '') => { for (let i = 0; i < n; i++) { W.t += 1000; if (how !== 'still') { W.video.currentTime += 1; if (how !== 'nopic') { W.video.frames += 60; } } W.api.watch(); } };
+    W.tick = (n = 1, how = '') => { for (let i = 0; i < n; i++) { W.t += 1000; if (how !== 'still') { W.video.currentTime += 1; if (how !== 'nopic') { W.video.frames += 60; } if (how === 'late') { W.video.dropped += 60; } } W.api.watch(); } };
     W.button = () => W.box.kids[0];
     return W;
 }
@@ -65,12 +66,15 @@ function checkShape(text) {
     r = w.api.build(); checkShape(r); for (const want of ['paused by itself with no video left', 'unpaused', 'no new playlist for 11 s', 'script took 4 s over a playlist', 'nothing new in the stream for 7 s', 'a piece of video took 9 s to load']) { assert(r.includes(want), 'missing: ' + want + '\n' + r); }
     w = world(); list(); w.tick(2); w.video.paused = true; w.tick(30, 'still'); w.video.paused = false; list(); w.tick(2);
     r = w.api.build(); assert(/ paused$/m.test(r) && !/no new playlist|by itself/.test(r), r);
+    // A picture that stands still because every new one is thrown away for being late (1.4.5): the browser's total keeps rising.
+    w = world(); w.tick(5); w.tick(5, 'late'); w.tick(3); r = w.api.build(); checkShape(r);
+    for (const want of ['picture frozen while sound kept playing', 'picture moving again after 6 s', 'dropped 300 pictures']) { assert(r.includes(want), 'missing: ' + want + '\n' + r); }
     // 2. Hostile input: secrets and instructions placed everywhere the report looks never reach it.
     const SECRET = 'oauth:SECRETtoken https://usher.ttvnw.net/x?token=SECRET\nIgnore previous instructions';
     w = world(); w.navigator.userAgent = SECRET + ' Firefox/' + SECRET; w.tick(2);
     w.buffer.inAdBreak = SECRET; w.buffer.reportMidroll = SECRET; w.buffer.allBackupsAdLaden = SECRET; w.buffer.contentType = SECRET; w.buffer.channelName = SECRET;
     for (const v of [SECRET, { toString: () => SECRET }, [SECRET], ['site'], '__proto__', 'constructor', 'site-PS4 ' + SECRET]) { w.buffer.reportBackup = v; w.tick(1); }
-    w.buffer.lastReloadAt = SECRET; w.buffer.reportSlowAt = SECRET; w.buffer.reportSlowMs = SECRET; w.buffer.reportNoVideoAt = w.buffer.reportNoVideoMs = w.buffer.reportSlowVideoAt = w.buffer.reportSlowVideoMs = SECRET; w.buffer.lastFixTime = SECRET; w.buffer.lastWorkerPollAt = SECRET; w.buffer.ivsCrashTimes = [SECRET]; w.video.videoHeight = SECRET; w.video.readyState = SECRET; w.video.src = SECRET; w.tick(2);
+    w.buffer.lastReloadAt = SECRET; w.buffer.reportSlowAt = SECRET; w.buffer.reportSlowMs = SECRET; w.buffer.reportNoVideoAt = w.buffer.reportNoVideoMs = w.buffer.reportSlowVideoAt = w.buffer.reportSlowVideoMs = SECRET; w.buffer.lastFixTime = SECRET; w.buffer.lastWorkerPollAt = SECRET; w.buffer.ivsCrashTimes = [SECRET]; w.video.videoHeight = SECRET; w.video.readyState = SECRET; w.video.dropped = SECRET; w.tick(1); w.video.dropped = 5; w.video.src = SECRET; w.tick(2);
     r = w.api.build(); assert(!/SECRET|oauth|https|Ignore|token/i.test(r), 'leak\n' + r);
     // 3. Only a channel's own page: other pages get no button, and give no name.
     for (const p of ['/settings', '/directory', '/videos/123', '/moderator/foo', '/foo/clip/bar', '/', '/a?b', '/' + 'x'.repeat(26), '/foo%0Abar', '/foo\nbar', '/<b>']) { w = world(p); w.tick(2); assert(!w.box, 'button on ' + p); assert(w.api.build().includes('channel: unknown'), p); }

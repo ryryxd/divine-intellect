@@ -6,6 +6,7 @@
 # dashboard are tried right after site" (new search order), "hold-main: the numbering check is identical" (renumbering).
 # Expected since 1.2.0: "held-session recheck: ... identical in all four vaft files" (variant comparison) and "right after a
 # reload ... fast-autoplay head lost" (FastAutoplayFirstTry is off by default, so breaks no longer start in low quality).
+# Expected since 1.4.5: "frozen-picture helper is byte-identical across the four vaft files" (variant comparison).
 set -e
 here=$(cd "$(dirname "$0")/.." && pwd)
 tmp=$(mktemp -d)

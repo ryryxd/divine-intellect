@@ -38,7 +38,7 @@ twitch-videoad.js text/javascript
     }
     'use strict';
     const ourTwitchAdSolutionsVersion = 230;// Used to prevent conflicts with outdated versions of the scripts
-    console.log('[AD DEBUG] divine-intellect 1.4.4, base v' + ourTwitchAdSolutionsVersion + ' loading');
+    console.log('[AD DEBUG] divine-intellect 1.4.5, base v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -4567,7 +4567,7 @@ twitch-videoad.js text/javascript
                     if (wv && !wv.ended && !wv.paused && wv.videoWidth > 0 && (wv.readyState ?? 0) >= 2
                         && typeof wv.getVideoPlaybackQuality === 'function') {
                         let totalFrames = -1;
-                        try { totalFrames = Number(wv.getVideoPlaybackQuality()?.totalVideoFrames); } catch {}
+                        try { totalFrames = shownFrames(wv); } catch {}
                         if (Number.isFinite(totalFrames) && totalFrames >= 0) {
                             const t = wv.currentTime || 0;
                             const prevT = playerBufferState.wedgeLastTime;
@@ -5026,7 +5026,7 @@ twitch-videoad.js text/javascript
             if (!st.visibleSince) { st.visibleSince = now; }
             if (st.el !== video) { st.el = video; reset(); }
             const t = Number(video.currentTime) || 0;
-            const f = video.getVideoPlaybackQuality().totalVideoFrames;
+            const f = shownFrames(video);
             const prevT = st.time, prevF = st.frames;
             st.time = t;
             st.frames = f;
@@ -5072,6 +5072,12 @@ twitch-videoad.js text/javascript
     // loading-circle reload and the auto-resume for as long as it lasted. The player still reporting
     // isPaused() === false is what tells it apart from a user pausing during a stall. Main scope;
     // reads the player found by the last monitor tick; never throws.
+    // Pictures that reached the screen. totalVideoFrames also counts the ones the browser threw away for being late, so a picture
+    // that stood still while they were dropped looked healthy to every check (2026-12-31, rodriguezfgc: "stream froze", 235 dropped).
+    function shownFrames(video) {
+        const q = video.getVideoPlaybackQuality();
+        return Number(q.totalVideoFrames) - (Number(q.droppedVideoFrames) || 0);
+    }
     function isPlayerBufferingPause() {
         try {
             const p = playerForMonitoringBuffering && playerForMonitoringBuffering.player;
@@ -5523,7 +5529,7 @@ twitch-videoad.js text/javascript
     //   Other scripts on the page can forge worker messages, so even the backup type is only used if it is on the list.
     // - Only a real click copies (isTrusted), so a page script cannot use the button to fill the clipboard.
     // - It only looks: it never touches the player, and an error in it stops here.
-    const ReportVersion = '1.4.4';
+    const ReportVersion = '1.4.5';
     const ReportBackupTypes = ['site-PS4', 'site', 'embed', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'autoplay'];
     // Pages whose address looks like a channel's.
     const ReportNotChannels = ['directory', 'settings', 'inventory', 'wallet', 'subscriptions', 'friends', 'search', 'downloads', 'turbo', 'prime', 'drops', 'jobs', 'p', 'store', 'videos', 'following', 'login', 'signup', 'payments', 'messages', 'notifications', 'bits', 'redeem', 'logout'];
@@ -5531,12 +5537,13 @@ twitch-videoad.js text/javascript
         preroll: 'ad break started (pre-roll)', midroll: 'ad break started (mid-stream)', adEnd: 'ad break ended after # s',
         backup: 'ad-free copy in use: ', noBackup: 'no ad-free copy in use', allAds: 'every copy had ads', stripping: 'cutting ads out of the stream',
         frozen: 'playback stopped', moving: 'playback moving again after # s', stillPicture: 'picture frozen while sound kept playing', pictureBack: 'picture moving again after # s',
+        dropped: 'dropped # pictures',
         reload: 'script reloaded the player', nudge: 'script paused and resumed the player', crash: 'video worker error',
         height: 'picture is now #p', paused: 'paused', starved: 'paused by itself with no video left', resumed: 'unpaused',
         noList: 'no new playlist for # s', slow: 'script took # s over a playlist',
         noVideo: 'nothing new in the stream for # s', slowVideo: 'a piece of video took # s to load', hidden: 'tab in background', shown: 'tab in front'
     };
-    const reportState = { events: [], channel: null, last: null, stuckAt: 0, stuckNoted: false, stillAt: 0, stillNoted: false, adAt: 0, reallyPaused: false, button: null };
+    const reportState = { events: [], channel: null, last: null, stuckAt: 0, stuckNoted: false, stillAt: 0, stillNoted: false, dropped: 0, adAt: 0, reallyPaused: false, button: null };
     function reportChannelName(pathname) {
         const m = /^\/([a-z0-9_]{1,25})\/?$/i.exec(String(pathname));
         return m && !ReportNotChannels.includes(m[1].toLowerCase()) ? m[1].toLowerCase() : null;
@@ -5559,7 +5566,7 @@ twitch-videoad.js text/javascript
             reportState.channel = channel;
             reportState.events.length = 0;
             reportState.last = null;
-            reportState.stuckAt = reportState.stillAt = 0;
+            reportState.stuckAt = reportState.stillAt = reportState.dropped = 0;
             reportState.stuckNoted = reportState.stillNoted = false;
         }
         placeReportButton(channel !== null);
@@ -5568,14 +5575,14 @@ twitch-videoad.js text/javascript
         const quality = video && video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
         const is = {
             at: now, video: video, time: video ? video.currentTime : -1, paused: !!(video && video.paused), ended: !!(video && video.ended),
-            frames: quality ? quality.totalVideoFrames : -1, height: video ? video.videoHeight : 0, hidden: isDocumentHidden(),
+            frames: quality ? shownFrames(video) : -1, dropped: quality ? quality.droppedVideoFrames : 0, height: video ? video.videoHeight : 0, hidden: isDocumentHidden(),
             ad: !!playerBufferState.inAdBreak, midroll: !!playerBufferState.reportMidroll, allAds: !!playerBufferState.allBackupsAdLaden, stripping: !!isActivelyStrippingAds,
             backup: ReportBackupTypes.includes(playerBufferState.reportBackup) ? playerBufferState.reportBackup : null,
             reloadAt: playerBufferState.lastReloadAt, fixAt: playerBufferState.lastFixTime, crashAt: (playerBufferState.ivsCrashTimes || []).slice(-1)[0] || 0,
             listAt: playerBufferState.lastWorkerPollAt || 0, slowAt: playerBufferState.reportSlowAt,
             noVideoAt: playerBufferState.reportNoVideoAt, slowVideoAt: playerBufferState.reportSlowVideoAt
         };
-        const was = reportState.last || { at: now, video: video, time: -1, paused: is.paused, frames: -1, height: 0, hidden: is.hidden, ad: false, allAds: false, stripping: false, backup: null, reloadAt: is.reloadAt, fixAt: is.fixAt, crashAt: is.crashAt, listAt: is.listAt, slowAt: is.slowAt, noVideoAt: is.noVideoAt, slowVideoAt: is.slowVideoAt };
+        const was = reportState.last || { at: now, video: video, time: -1, paused: is.paused, frames: -1, dropped: is.dropped, height: 0, hidden: is.hidden, ad: false, allAds: false, stripping: false, backup: null, reloadAt: is.reloadAt, fixAt: is.fixAt, crashAt: is.crashAt, listAt: is.listAt, slowAt: is.slowAt, noVideoAt: is.noVideoAt, slowVideoAt: is.slowVideoAt };
         reportState.last = is;
         if (is.hidden !== was.hidden) { noteForReport(is.hidden ? 'hidden' : 'shown'); }
         if (is.ad && !was.ad) { reportState.adAt = now; noteForReport(is.midroll ? 'midroll' : 'preroll'); }
@@ -5611,9 +5618,17 @@ twitch-videoad.js text/javascript
             if (!reportState.stuckAt) { reportState.stuckAt = was.at; }
             if (!reportState.stuckNoted && now - reportState.stuckAt >= 2500) { reportState.stuckNoted = true; noteForReport('frozen'); }
         }
+        // Pictures thrown away for being late: at 15 a second or more it shows. One note per spell, once it is over.
+        const late = !gap && is.video === was.video && !is.hidden && !was.hidden ? is.dropped - was.dropped : 0;
+        if (late >= 15) {
+            reportState.dropped += late;
+        } else if (reportState.dropped > 0) {
+            noteForReport('dropped', reportState.dropped);
+            reportState.dropped = 0;
+        }
         // Browsers stop decoding the picture of a hidden tab, and an audio-only stream has none.
         const comparable = playing && !gap && moved && !is.hidden && !was.hidden && is.height > 0 && was.frames >= 0;
-        if (comparable && is.frames === was.frames) {
+        if (comparable && Math.abs(is.frames - was.frames) <= 1) {
             if (!reportState.stillAt) { reportState.stillAt = was.at; }
             if (!reportState.stillNoted && now - reportState.stillAt >= 2500) { reportState.stillNoted = true; noteForReport('stillPicture'); }
         } else if (comparable || !playing || gap || is.hidden) {
