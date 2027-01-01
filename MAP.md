@@ -14,6 +14,7 @@ The script runs twice: in the page (player, buttons) and, pasted in as text, in 
 | Is this an ad? | `hasAdTags`, `getDeclaredAdWindow`, `getLiveMarkerAdOver`, `getHeldAdSegmentUrls` |
 | Removing ad pieces | `stripAdSegments`, `removeClientSideAdSlotMarkers` |
 | Opening a backup stream | `parseBackupCandidate`, `getAccessToken`, `gqlRequest`, `getStreamUrlForResolution` (quality match) |
+| Twitch never sends the quality list after a reload (`slowListTimer`) | `hookWorkerFetch`; test `tests/slow-list.js` |
 | Ending a break early | `earlyReleasePlaylist`, `applyEarlyAdRelease` |
 | Video repeats or stalls when switching (numbering) | `readSegmentNumbers`, `alignBackupNumbering`, `mainNumberCorrection`, `shiftSegmentNumbers` |
 | Sound and picture apart | `repairPictureLengths`, `hookVideoInput`, `restartWhenApart`, `measureDrift` |

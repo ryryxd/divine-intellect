@@ -38,7 +38,7 @@ twitch-videoad.js text/javascript
     }
     'use strict';
     const ourTwitchAdSolutionsVersion = 230;// Used to prevent conflicts with outdated versions of the scripts
-    console.log('[AD DEBUG] divine-intellect 1.4.7, base v' + ourTwitchAdSolutionsVersion + ' loading');
+    console.log('[AD DEBUG] divine-intellect 1.4.8, base v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -247,6 +247,7 @@ twitch-videoad.js text/javascript
             LastBreakUsedEscapeHatch: false,// FastAutoplayFirstTry signal — set when a break commits autoplay via PreferLowQualityBackup escape hatch. Reset when a Source-tier type wins.
             FastAutoplayConsecutive: 0,// Count of consecutive fast-autoplay wins — triggers periodic re-probe to catch channel recovery.
             LastPlayerReload: 0,
+            ServerClockOffset: 0,// Twitch's clock minus this computer's, in seconds
             ReloadTimestamps: [],
             HasCheckedUnknownTags: false,
             HasLoggedAdAttributes: false,
@@ -1111,9 +1112,24 @@ twitch-videoad.js text/javascript
                     const probeUrl = knownInfo && knownInfo.EncodingsM3U8 ? knownInfo.EncodingsM3U8.match(/^https:.*\.m3u8$/m)?.[0] : undefined;
                     const encodingsProbe = probeUrl ? fetchWithTimeout(realFetch, probeUrl, 8000, 'Cached encodings probe').catch(() => null) : null;
                     return new Promise(function(resolve, reject) {
+                        // Twitch sometimes never sends the list after an ad's reload, and the player waited 33 to 55s before asking
+                        // again (TTV-AB 8265e7c2). After 2s, in a break or within 30s of a reload, go on with the list we have, if
+                        // Twitch still answers for it. The same list is used when the answer does come.
+                        const signal = options && options.signal;
+                        const slowListTimer = encodingsProbe ? setTimeout(async () => {
+                            const recent = HasTriggeredPlayerReload || knownInfo.IsShowingAd || Date.now() - knownInfo.LastPlayerReload < 30000;
+                            const probe = recent ? await encodingsProbe : null;
+                            if (!probe || probe.status !== 200 || listAnswered || (signal && signal.aborted) || StreamInfos[channelName] !== knownInfo) { return; }
+                            console.log('[AD DEBUG] Twitch has not sent the quality list — going on with the one from before');
+                            const time = (Date.now() / 1000 + (knownInfo.ServerClockOffset || 0)).toFixed(2);
+                            resolve(new Response(replaceServerTimeInM3u8(knownInfo.IsUsingModifiedM3U8 ? knownInfo.ModifiedM3U8 : knownInfo.EncodingsM3U8, time)));
+                        }, 2000) : 0;
+                        let listAnswered = false;
                         const processAfter = async function(response) {
                             if (response.status == 200) {
                                 const encodingsM3u8 = await response.text();
+                                listAnswered = true;
+                                clearTimeout(slowListTimer);
                                 const serverTime = getServerTimeFromM3u8(encodingsM3u8);
                                 let streamInfo = StreamInfos[channelName];
                                 if (streamInfo != null && streamInfo.EncodingsM3U8 != null) {
@@ -1237,6 +1253,7 @@ twitch-videoad.js text/javascript
                                     }
                                 }
                                 streamInfo.LastSeenAt = Date.now();
+                                if (Number(serverTime) > 0) { streamInfo.ServerClockOffset = Number(serverTime) - Date.now() / 1000; }
                                 // Note: do NOT set streamInfo.LastPlayerReload here. It was previously
                                 // set unconditionally on new stream session creation, which caused the
                                 // first end-of-break reload of every new channel to be blocked by
@@ -1244,6 +1261,8 @@ twitch-videoad.js text/javascript
                                 // as a recent reload, even though no reload had actually occurred.
                                 resolve(new Response(replaceServerTimeInM3u8(streamInfo.IsUsingModifiedM3U8 ? streamInfo.ModifiedM3U8 : streamInfo.EncodingsM3U8, serverTime)));
                             } else {
+                                listAnswered = true;
+                                clearTimeout(slowListTimer);
                                 resolve(response);
                             }
                         };
@@ -1252,6 +1271,8 @@ twitch-videoad.js text/javascript
                                 servePlaylistUnmodified(err, response, resolve, reject);
                             });
                         })['catch'](function(err) {
+                            listAnswered = true;
+                            clearTimeout(slowListTimer);
                             reject(err);
                         });
                     });
@@ -5660,7 +5681,7 @@ twitch-videoad.js text/javascript
     //   Other scripts on the page can forge worker messages, so even the backup type is only used if it is on the list.
     // - Only a real click copies (isTrusted), so a page script cannot use the button to fill the clipboard.
     // - It only looks: it never touches the player, and an error in it stops here.
-    const ReportVersion = '1.4.7';
+    const ReportVersion = '1.4.8';
     const ReportBackupTypes = ['site-PS4', 'site', 'embed', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'autoplay'];
     // Pages whose address looks like a channel's.
     const ReportNotChannels = ['directory', 'settings', 'inventory', 'wallet', 'subscriptions', 'friends', 'search', 'downloads', 'turbo', 'prime', 'drops', 'jobs', 'p', 'store', 'videos', 'following', 'login', 'signup', 'payments', 'messages', 'notifications', 'bits', 'redeem', 'logout'];
