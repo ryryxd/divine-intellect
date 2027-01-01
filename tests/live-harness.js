@@ -6,6 +6,7 @@
 // Twitch does mid-stream. drift moves main's segment numbers ahead by that many, as earlier breaks on the page do.
 // slip lets the mid break use that many more ad segments than the live video it covers, as real ones do.
 // cut: [startSec, lenSec] holds back the video pieces for that long (needs av), and with a third value the playlists too.
+// pre: secs makes the page open on an ad of that length, shaped like a real opening ad (one segment more than the live video).
 // gone: [startSec, lenSec] is a streamer who drops out: no new video for that long, then live again that much later than before.
 // av: true records in __live.av what is handed to the player: [time, A or V, start, length, offset, worker],
 // and in __live.src what Twitch sent: [when, name, first and last sound time, sound frames, first and last picture time, pictures]. off: true serves Twitch's own playlists.
@@ -21,7 +22,7 @@ window.live = async (channel, ref, opt = {}) => {
     const html = await (await fetch('/' + channel)).text();
     const script = await (await fetch('https://raw.githubusercontent.com/ryryxd/divine-intellect/' + ref + '/twitch-adblock.js')).text();
     const id = 'live' + Math.random().toString(36).slice(2);
-    const inWorker = (id, lag, mid, dirty, drift, av, off, slip, cut, gone) => {
+    const inWorker = (id, lag, mid, dirty, drift, av, off, slip, cut, gone, pre) => {
         const bc = new BroadcastChannel(id), w = Math.random().toString(36).slice(2, 5), NL = String.fromCharCode(10), cl = console.log;
         console.log = function (...a) { try { bc.postMessage({ w, l: a.join(' ') }); } catch {} return cl.apply(this, a); };
         const digest = (t) => { let q = null, n = 0, ads = 0, first = null, last = null; const live = [];
@@ -51,6 +52,18 @@ window.live = async (channel, ref, opt = {}) => {
             return [...head.filter((x) => x), dr, ...(was ? [] : ['#EXT-X-DATERANGE:ID="source-' + a1 + '",CLASS="twitch-stream-source",START-DATE="' + new Date(a1).toISOString() + '",X-TV-TWITCH-STREAM-SOURCE="live"']), ...out, ...(was ? [] : cur)].join(NL) + NL; };
         const edgeOf = (t) => { const m = t.match(/#EXT-X-PROGRAM-DATE-TIME:(\S+)/g); return m ? Date.parse(m[m.length - 1].slice(25)) : 0; };
         const T1 = Date.now(), sessions = new Map(); let a0 = 0, a1 = 0;
+        // pre: main as Twitch lists it with an opening ad: numbered from 0, only ads at first, and the whole ad kept in the list.
+        const mine = new Map(); let p0 = 0;
+        const preMain = (t) => { if (!pre) { return t; } const L = t.split(NL); let cur = [], live = NaN, n = 0;
+            for (const x of L) { if (x.startsWith('#EXT-X-TWITCH-LIVE-SEQUENCE:')) { live = +x.slice(28); continue; } if (x.startsWith('#EXT-X-PROGRAM-DATE-TIME')) { cur = [x]; continue; } if (!cur.length) { continue; } cur.push(x);
+                if (x && !x.startsWith('#')) { mine.set(Date.parse(cur[0].slice(25)), { g: cur, live: live + n++ }); cur = []; } }
+            const all = [...mine].sort((a, b) => a[0] - b[0]); if (!p0) { p0 = all[all.length - 1][0]; } const p1 = p0 + pre * 1000, list = all.filter((x) => x[0] >= p0), ads = list.filter((x) => x[0] < p1), rest = list.filter((x) => x[0] >= p1);
+            const extra = rest.length ? ['#EXT-X-PROGRAM-DATE-TIME:' + new Date(p1 - 100).toISOString(), '#EXTINF:0.100,Amazon|1', 'https://ad.invalid/p.ts'] : [];
+            return [...L.slice(0, L.findIndex((x) => x.startsWith('#EXT-X-PROGRAM-DATE-TIME'))).filter((x) => x && !x.startsWith('#EXT-X-TWITCH-LIVE-SEQUENCE')).map((x) => x.startsWith('#EXT-X-MEDIA-SEQUENCE:') ? '#EXT-X-MEDIA-SEQUENCE:0' : x),
+                '#EXT-X-DATERANGE:ID="stitched-ad-' + p0 + '",CLASS="twitch-stitched-ad",START-DATE="' + new Date(p0).toISOString() + '",DURATION=' + pre.toFixed(3) + ',X-TV-TWITCH-AD-ROLL-TYPE="PREROLL"',
+                ...(rest.length ? ['#EXT-X-DATERANGE:ID="source-' + p1 + '",CLASS="twitch-stream-source",START-DATE="' + new Date(p1).toISOString() + '",X-TV-TWITCH-STREAM-SOURCE="live"'] : []), '#EXT-X-DISCONTINUITY',
+                ...ads.flatMap((x) => x[1].g.map((l) => l.startsWith('#EXTINF:') ? l.slice(0, l.indexOf(',')) + ',Amazon|1' : l.startsWith('#') ? l : l + (l.includes('?') ? '&' : '?') + 'ad=1')), ...extra,
+                ...(rest.length ? ['#EXT-X-DISCONTINUITY', '#EXT-X-TWITCH-LIVE-SEQUENCE:' + rest[0][1].live, ...rest.flatMap((x) => x[1].g)] : [])].join(NL) + NL; };
         const midMain = (t) => { if (!mid) { return t; } if (!a0 && Date.now() - T1 > mid[0] * 1000 && !t.includes('stitched')) { a0 = edgeOf(t); a1 = a0 + mid[1] * 1000; } return a0 ? label(t, a0, a1) : t; };
         const dirtied = (f) => !dirty ? f : async (...a) => { const r = await f(...a), u = String(a[0]); if (r.status !== 200 || u.includes('usher') || !a0) { return r; }
             const t = await r.text(); if (!t.includes('#EXTINF')) { return new Response(t); }
@@ -84,11 +97,11 @@ window.live = async (channel, ref, opt = {}) => {
                 if (lost && Date.now() > F0 + cut[0] * 1000 && left() > 0) { await new Promise((x) => setTimeout(x, left())); }
                 const r = await f.apply(this, arguments); try { const url = String(u && u.url || u); if (r.ok && !/\.m3u8|gql|\.wasm|\.js/.test(url)) { const at = Date.now(); r.clone().arrayBuffer().then((b) => { const o = parse(new Uint8Array(b)); bc.postMessage({ src: o ? [at, w + ' ' + tag(url), o.A[0], o.A[o.A.length - 1], o.n, o.V[0], o.V[o.V.length - 1], o.V.length] : [at, w + ' ' + tag(url), 'not TS', b.byteLength] }); }).catch(() => {}); } } catch {} return r; }; }; }
         const real = off ? async (u, t) => t : processM3U8;
-        const past = []; processM3U8 = async function (u, t, f) { if (gone) { const at = Date.now(); past.push([at, t]); if (at - T1 > gone[0] * 1000) { t = past.filter((x) => x[0] <= Math.max(T1 + gone[0] * 1000, at - gone[1] * 1000)).pop()[1]; } } if (drift) { t = t.replace(/(#EXT-X-MEDIA-SEQUENCE:)(\d+)/, (x, a, n) => a + (+n + drift)); } t = midMain(t); const s = Date.now(), r = await real(u, t, dirtied(late(f))); try { const i = StreamInfosByUrl[u];
+        const past = []; processM3U8 = async function (u, t, f) { if (gone) { const at = Date.now(); past.push([at, t]); if (at - T1 > gone[0] * 1000) { t = past.filter((x) => x[0] <= Math.max(T1 + gone[0] * 1000, at - gone[1] * 1000)).pop()[1]; } } if (drift) { t = t.replace(/(#EXT-X-MEDIA-SEQUENCE:)(\d+)/, (x, a, n) => a + (+n + drift)); } t = preMain(midMain(t)); const s = Date.now(), r = await real(u, t, dirtied(late(f))); try { const i = StreamInfosByUrl[u];
             bc.postMessage({ w, ms: Date.now() - s, raw: digest(t), out: digest(r), b: i && i.ActiveBackupPlayerType, ad: !!(i && i.IsShowingAd), res: i && i.Urls[u] && i.Urls[u].Resolution }); } catch {} return r; };
     };
     const hook = '                    hookWorkerFetch();' + NL;
-    const code = script.slice(script.indexOf(NL) + 1).replace(hook, () => '(' + inWorker.toString().replace(/[\\`$]/g, '\\$&') + ')(\'' + id + '\',' + [opt.lag || 0, opt.mid || null, opt.dirty || null, opt.drift || 0, !!opt.av, !!opt.off, opt.slip || 0, opt.cut || null, opt.gone || null].map((x) => JSON.stringify(x)).join() + ');' + NL + hook + 'self.tasAfterHook && self.tasAfterHook();' + NL);
+    const code = script.slice(script.indexOf(NL) + 1).replace(hook, () => '(' + inWorker.toString().replace(/[\\`$]/g, '\\$&') + ')(\'' + id + '\',' + [opt.lag || 0, opt.mid || null, opt.dirty || null, opt.drift || 0, !!opt.av, !!opt.off, opt.slip || 0, opt.cut || null, opt.gone || null, opt.pre || 0].map((x) => JSON.stringify(x)).join() + ');' + NL + hook + 'self.tasAfterHook && self.tasAfterHook();' + NL);
     if (opt.playerType) { localStorage.setItem('twitchAdSolutions_playerType', opt.playerType); } else { localStorage.removeItem('twitchAdSolutions_playerType'); }
     history.replaceState(null, '', '/' + channel);
     window.__liveBc = new BroadcastChannel(id);
