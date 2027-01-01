@@ -6,7 +6,7 @@
 // Twitch does mid-stream. drift moves main's segment numbers ahead by that many, as earlier breaks on the page do.
 // slip lets the mid break use that many more ad segments than the live video it covers, as real ones do.
 // cut: [startSec, lenSec] holds back the video pieces for that long (needs av), and with a third value the playlists too.
-// pre: secs makes the page open on an ad of that length, shaped like a real opening ad (one segment more than the live video).
+// pre: secs makes the page open on an ad of that length, shaped like a real opening ad (one segment more than the live video, or slip).
 // gone: [startSec, lenSec] is a streamer who drops out: no new video for that long, then live again that much later than before.
 // av: true records in __live.av what is handed to the player: [time, A or V, start, length, offset, worker],
 // and in __live.src what Twitch sent: [when, name, first and last sound time, sound frames, first and last picture time, pictures]. off: true serves Twitch's own playlists.
@@ -58,7 +58,7 @@ window.live = async (channel, ref, opt = {}) => {
             for (const x of L) { if (x.startsWith('#EXT-X-TWITCH-LIVE-SEQUENCE:')) { live = +x.slice(28); continue; } if (x.startsWith('#EXT-X-PROGRAM-DATE-TIME')) { cur = [x]; continue; } if (!cur.length) { continue; } cur.push(x);
                 if (x && !x.startsWith('#')) { mine.set(Date.parse(cur[0].slice(25)), { g: cur, live: live + n++ }); cur = []; } }
             const all = [...mine].sort((a, b) => a[0] - b[0]); if (!p0) { p0 = all[all.length - 1][0]; } const p1 = p0 + pre * 1000, list = all.filter((x) => x[0] >= p0), ads = list.filter((x) => x[0] < p1), rest = list.filter((x) => x[0] >= p1);
-            const extra = rest.length ? ['#EXT-X-PROGRAM-DATE-TIME:' + new Date(p1 - 100).toISOString(), '#EXTINF:0.100,Amazon|1', 'https://ad.invalid/p.ts'] : [];
+            const extra = rest.length ? Array.from({ length: slip || 1 }, (_, k) => ['#EXT-X-PROGRAM-DATE-TIME:' + new Date(p1 - 100).toISOString(), '#EXTINF:0.100,Amazon|1', 'https://ad.invalid/p' + k + '.ts']).flat() : [];
             return [...L.slice(0, L.findIndex((x) => x.startsWith('#EXT-X-PROGRAM-DATE-TIME'))).filter((x) => x && !x.startsWith('#EXT-X-TWITCH-LIVE-SEQUENCE')).map((x) => x.startsWith('#EXT-X-MEDIA-SEQUENCE:') ? '#EXT-X-MEDIA-SEQUENCE:0' : x),
                 '#EXT-X-DATERANGE:ID="stitched-ad-' + p0 + '",CLASS="twitch-stitched-ad",START-DATE="' + new Date(p0).toISOString() + '",DURATION=' + pre.toFixed(3) + ',X-TV-TWITCH-AD-ROLL-TYPE="PREROLL"',
                 ...(rest.length ? ['#EXT-X-DATERANGE:ID="source-' + p1 + '",CLASS="twitch-stream-source",START-DATE="' + new Date(p1).toISOString() + '",X-TV-TWITCH-STREAM-SOURCE="live"'] : []), '#EXT-X-DISCONTINUITY',
