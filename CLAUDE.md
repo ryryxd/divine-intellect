@@ -1,5 +1,7 @@
 # Maintaining this script
 
+- Never read `twitch-adblock.js` whole (about 130,000 tokens). `MAP.md` says where each topic is; `node tools/code.js NAME`
+  prints one function and `node tools/code.js -s TEXT` searches. Changed a function's name or job? Fix `MAP.md` too.
 - `twitch-adblock.js` on `main` is live: uBlock Origin downloads it directly. Treat every push to `main` as a release.
 - Every release needs the owner's OK first, including fixes that pass all checks. Prepare it on a branch, send short
   patch notes in plain words (what changes, any risk, what was and was not tested), and push to `main` only after a yes
