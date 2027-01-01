@@ -38,7 +38,7 @@ twitch-videoad.js text/javascript
     }
     'use strict';
     const ourTwitchAdSolutionsVersion = 230;// Used to prevent conflicts with outdated versions of the scripts
-    console.log('[AD DEBUG] divine-intellect 1.4.6, base v' + ourTwitchAdSolutionsVersion + ' loading');
+    console.log('[AD DEBUG] divine-intellect 1.4.7, base v' + ourTwitchAdSolutionsVersion + ' loading');
     console.log('[AD DEBUG] Browser: ' + describeBrowserForLog(navigator.userAgent, !!navigator.brave, typeof GM_info !== 'undefined' ? GM_info : null));
     if (typeof window.twitchAdSolutionsVersion !== 'undefined' && window.twitchAdSolutionsVersion >= ourTwitchAdSolutionsVersion) {
         console.log('[AD DEBUG] CONFLICT: vaft v' + ourTwitchAdSolutionsVersion + ' skipped — another script already active (v' + window.twitchAdSolutionsVersion + '). Remove duplicate scripts.');
@@ -2323,10 +2323,32 @@ twitch-videoad.js text/javascript
                 if (same) { extra = main[i].seq - same.seq; break; }
             }
         }
-        return main.length && main[0].seq - extra >= 0 ? extra : 0;
+        return main.length && main[main.length - 1].seq - extra >= 0 ? extra : 0;
     }
+    // Takes 'by' off main's segment numbers. After an opening ad main still lists that ad from number 0, so its first segments
+    // would get numbers below 0: those are left out, or the repeat comes back (2027-01-01, rodriguezfgc: 2s of video and sound
+    // played twice after a 48s opening ad, because such a correction used to be refused). Serialized into the worker blob.
     function shiftSegmentNumbers(text, by) {
-        return by ? text.replace(/#EXT-X-MEDIA-SEQUENCE:(\d+)/, (line, seq) => '#EXT-X-MEDIA-SEQUENCE:' + Math.max(0, Number(seq) - by)) : text;
+        if (!by) { return text; }
+        const segs = readSegmentNumbers(text);
+        const keep = segs.findIndex((x) => x.seq - by >= 0);
+        const first = keep > 0 ? segs[keep] : null;
+        const dropped = first ? segs.slice(0, keep).reduce((sum, x) => sum + x.secs, 0) : 0;
+        const out = [];
+        text.split('\n').forEach((l, i) => {
+            if (l.startsWith('#EXT-X-MEDIA-SEQUENCE:')) {
+                out.push('#EXT-X-MEDIA-SEQUENCE:' + Math.max(0, Number(l.slice(22)) - by));
+            } else if (first && i < first.line) {
+                if (l.startsWith('#EXT-X-TWITCH-LIVE-SEQUENCE:')) { return; }
+                if (i >= segs[0].line && !l.startsWith('#EXT-X-DATERANGE')) { return; }
+                const elapsed = l.startsWith('#EXT-X-TWITCH-ELAPSED-SECS:') ? parseFloat(l.slice(27)) : NaN;
+                out.push(Number.isFinite(elapsed) ? '#EXT-X-TWITCH-ELAPSED-SECS:' + Number((elapsed + dropped).toFixed(3)) : l);
+            } else {
+                if (first && i === first.line && first.live !== null) { out.push('#EXT-X-TWITCH-LIVE-SEQUENCE:' + first.live); }
+                out.push(l);
+            }
+        });
+        return out.join('\n');
     }
     function describeReleaseJump(fromText, toText) {
         const read = (t) => {
@@ -5638,7 +5660,7 @@ twitch-videoad.js text/javascript
     //   Other scripts on the page can forge worker messages, so even the backup type is only used if it is on the list.
     // - Only a real click copies (isTrusted), so a page script cannot use the button to fill the clipboard.
     // - It only looks: it never touches the player, and an error in it stops here.
-    const ReportVersion = '1.4.6';
+    const ReportVersion = '1.4.7';
     const ReportBackupTypes = ['site-PS4', 'site', 'embed', 'site-IOS', 'channel_home_live', 'dashboard', 'popout', 'mobile_web', 'autoplay'];
     // Pages whose address looks like a channel's.
     const ReportNotChannels = ['directory', 'settings', 'inventory', 'wallet', 'subscriptions', 'friends', 'search', 'downloads', 'turbo', 'prime', 'drops', 'jobs', 'p', 'store', 'videos', 'following', 'login', 'signup', 'payments', 'messages', 'notifications', 'bits', 'redeem', 'logout'];

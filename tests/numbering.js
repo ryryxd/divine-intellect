@@ -43,6 +43,19 @@ for (const off of [3, -2, 0]) {
 }
 assert.strictEqual(shift(played, 0), played);
 for (const bad of ['', null, undefined, '#EXTM3U']) { assert.strictEqual(extra(bad, played), 0); assert.strictEqual(extra(played, bad), 0); }
+// The same at the end of an OPENING ad, where main still lists the whole ad from number 0 (1.4.7, rodriguezfgc 2027-01-01): 3 ads of
+// 15.2, 15.2 and 17.6s are 25 segments for 24 segments of live video. Every live segment keeps the number the player had.
+{ let ads = '', at = T0, n = 0; for (const d of [15.2, 15.2, 17.6]) { ads += '#EXT-X-DISCONTINUITY\n'; for (let left = d; left > 0.01; left -= 2) { ads += seg(at, false, Math.min(2, left)); at += Math.min(2, left) * 1000; n++; } }
+    const head = '#EXTM3U\n#EXT-X-MEDIA-SEQUENCE:0\n#EXT-X-TWITCH-ELAPSED-SECS:50.000\n#EXT-X-DATERANGE:ID="stitched-ad-1"\n';
+    const back = (live) => head + ads + '#EXT-X-DISCONTINUITY\n#EXT-X-TWITCH-LIVE-SEQUENCE:8228\n' + Array.from({ length: live }, (_, i) => seg(at + i * 2000, true)).join('');
+    const o = { MainLiveOffset: null }; align(o, head + ads, clean(8194, 12));
+    const served = align(o, back(2), clean(8216, 14)), by = extra(served, back(2)), had = liveOf(served);
+    assert.strictEqual(n, 25); assert.strictEqual(liveOf(back(2))[8229], had[8229] + 1, 'main lists it one too high'); assert.strictEqual(by, 1);
+    for (const live of [2, 3, 9]) { const t = shift(back(live), by); for (const [k, seq] of Object.entries(liveOf(t))) { assert.strictEqual(seq, had[8229] + (k - 8229)); }
+        assert.strictEqual(read(t).length, n + live - 1); assert.strictEqual(read(t)[0].seq, 0); assert(t.includes('stitched-ad-1') && t.includes('ELAPSED-SECS:52\n')); }
+    // Dropping live segments keeps the live numbers right, and a list with nothing left is not corrected.
+    assert.deepStrictEqual(read(shift(clean(8204, 6).replace('SEQUENCE:8204', 'SEQUENCE:0'), 2)).map((x) => [x.seq, x.live]), [[0, 8206], [1, 8207], [2, 8208], [3, 8209]]);
+    assert.strictEqual(extra(clean(8204, 6).replace('SEQUENCE:8204', 'SEQUENCE:0'), clean(8204, 2).replace('SEQUENCE:8204', 'SEQUENCE:9')), 9); }
 // Refused rather than guessed: ads at the backup's edge, no live numbers, nothing left to serve, garbage.
 assert.strictEqual(align({ MainLiveOffset: null }, main(4, 0), main(4, 0)), null);
 assert.strictEqual(align({ MainLiveOffset: null }, main(4, 0), clean(8204, 14).replace(/#EXT-X-TWITCH-LIVE.*\n/, '')), null);
